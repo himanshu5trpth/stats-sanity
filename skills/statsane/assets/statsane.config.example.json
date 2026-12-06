@@ -1,0 +1,9 @@
+{
+  "alpha": 0.05,
+  "tol": 0.0005,
+  "rounding": "half-even",
+  "tails": "two",
+  "fail_on_warn": false,
+  "format": "terminal",
+  "verbose": false
+}

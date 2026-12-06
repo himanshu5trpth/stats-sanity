@@ -1,0 +1,244 @@
+$ statsane --version
+Stats Sanity (statsane) 0.1.0
+
+$ statsane demo --verbose
+=== Stats Sanity (statsane) v0.1.0 — Statistical Sanity Audit ===
+Target:   C:\Users\himan\PycharmProjects\Here I make my Skills\stats-sanity\stats-sanity\examples\submission-eve-results
+Settings: alpha=0.05 | tol=0.0005 | rounding=half-even | tails=two
+Status:   [FAIL]  Sanity Score: 0/100  (Decision-Flip Hazard)
+Editor:   A p-value hopped across your alpha threshold. Reviewer 2 already uncapped the red pen.
+Counts:   PASS=64  FAIL=16  WARNING=1  UNKNOWN=2  NOT_RUN=0
+
+Red-Ink Findings (19):
+
+[1] [FAIL] STAT-PCT-001 (PERCENTAGE_CONSISTENCY) — Percentage check k/n*100 vs pct
+    Where:    row 2 (Model-A)
+    Detail:   Arithmetic mismatch: reported 71.20 vs expected 68.000000 (diff=3.200000).
+    Values:   reported=71.20 | expected=68.00
+    Fix:      Replace pct=71.20 with 68.00 (exact 68.000000).
+    CopyNote: Pocket calculator check failed: k/n does not equal the reported percentage.
+
+[2] [WARNING] STAT-CI-002 (CI_SE_CONSISTENCY) — CI half-width mildly diverges from crit*SE
+    Where:    row 2 (Model-A)
+    Detail:   Half-width 0.0250 vs expected 0.0227 (possible z vs t or bootstrap CI).
+    Values:   reported=0.0250 | expected=0.0227
+    Fix:      Verify whether CI used bootstrap/log-scale or exact t/z multiplier.
+
+[3] [FAIL] STAT-SUM-001 (SUBGROUP_SUM) — Subgroup sum n_pos + n_neg == total_n
+    Where:    row 3 (Model-B)
+    Detail:   Arithmetic mismatch: reported 20 vs expected 19.000000 (diff=1.000000).
+    Values:   reported=20 | expected=19
+    Fix:      Reconcile subgroup counts (['14', '5']) with total_n=20.
+    CopyNote: The parts refuse to add up to the whole.
+
+[4] [FAIL] STAT-CI-001 (CI_ORDERING) — Inverted/invalid CI [0.8900, 0.7900] for estimate=0.8400
+    Where:    row 3 (Model-B)
+    Detail:   Required ci_low <= estimate <= ci_high, got 0.8900 <= 0.8400 <= 0.7900.
+    Values:   reported=[0.8900, 0.7900] (est=0.8400) | expected=0.7900 <= 0.8400 <= 0.8900
+    Fix:      Fix swapped CI bounds or mismatched point estimate.
+    CopyNote: Your confidence interval is inside-out.
+
+[5] [FAIL] STAT-GRIM-001 (GRIM_GRANULARITY) — GRIM check on mean=3.33 (n=10, items=1)
+    Where:    row 4 (Survey-Arm)
+    Detail:   GRIM violation: mean 3.33 is mathematically impossible for integer sum at n=10, items=1 (nearest valid mean: 3.30). GRIMMER failed because mean already violates GRIM.
+    Values:   reported=3.33 | expected=3.30
+    Fix:      Check raw integer sum or sample size n=10; nearest valid mean is 3.30.
+    CopyNote: Integers divided by N cannot conjure that decimal out of thin air.
+
+[6] [FAIL] STAT-GRIMMER-001 (GRIMMER_GRANULARITY) — GRIMMER SD check on sd=0.88 (n=10)
+    Where:    row 4 (Survey-Arm)
+    Detail:   GRIM violation: mean 3.33 is mathematically impossible for integer sum at n=10, items=1 (nearest valid mean: 3.30). GRIMMER failed because mean already violates GRIM.
+    Values:   reported=0.88 | expected=None
+    Fix:      Recompute sample SD from raw integer scores at n=10.
+    CopyNote: The reported SD fails parity with the integer sum of squares.
+
+[7] [FAIL] STAT-PVAL-002 (PVALUE_RECOMPUTATION) [ALPHA DECISION FLIP] — Alpha decision flip in t-test
+    Where:    row 4 (Survey-Arm)
+    Detail:   ALPHA DECISION FLIP at alpha=0.05: reported p = 0.042 (significant), recomputed p=0.0748938 (not significant).
+    Values:   reported=p = 0.042 | expected=0.0748938
+    Fix:      Update reported p-value to 0.0748938 (two-tailed).
+    CopyNote: Your p-value crossed alpha=0.05 in the wrong direction.
+
+[8] [UNKNOWN] STAT-PVAL-001 (PVALUE_RECOMPUTATION) — P-value check (t-test)
+    Where:    row 5 (Subgroup-C)
+    Detail:   Missing or non-positive df for t-test; cannot recompute p-value.
+    Values:   reported=p = 0.029 | expected=None
+    Fix:      Supply missing df or test statistic so the p-value can be recomputed.
+    CopyNote: The distribution CDF disagrees with the printed p-value.
+
+[9] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on n
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated n=10 from 10 raw observations disagrees with reported n=25.
+    Values:   reported=25 | expected=10
+    Fix:      Update n in candidate copy to 10 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[10] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on mean
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated mean=0.8300 from 10 raw observations disagrees with reported mean=0.8550.
+    Values:   reported=0.8550 | expected=0.8300
+    Fix:      Update mean in candidate copy to 0.8300 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[11] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on sd
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated sd=0.0279 from 10 raw observations disagrees with reported sd=0.0320.
+    Values:   reported=0.0320 | expected=0.0279
+    Fix:      Update sd in candidate copy to 0.0279 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[12] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on se
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated se=0.0088 from 10 raw observations disagrees with reported se=0.0110.
+    Values:   reported=0.0110 | expected=0.0088
+    Fix:      Update se in candidate copy to 0.0088 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[13] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on median
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated median=0.8250 from 10 raw observations disagrees with reported median=0.8400.
+    Values:   reported=0.8400 | expected=0.8250
+    Fix:      Update median in candidate copy to 0.8250 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[14] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on q25
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated q25=0.8125 from 10 raw observations disagrees with reported q25=0.8200.
+    Values:   reported=0.8200 | expected=0.8125
+    Fix:      Update q25 in candidate copy to 0.8125 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[15] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on q75
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated q75=0.8475 from 10 raw observations disagrees with reported q75=0.8600.
+    Values:   reported=0.8600 | expected=0.8475
+    Fix:      Update q75 in candidate copy to 0.8475 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[16] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on ci_low
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated ci_low=0.8100 from 10 raw observations disagrees with reported ci_low=0.8300.
+    Values:   reported=0.8300 | expected=0.8100
+    Fix:      Update ci_low in candidate copy to 0.8100 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[17] [FAIL] STAT-RAW-001 (RAW_SAMPLE_RECALC) — Raw sample mismatch on ci_high
+    Where:    row 2 (Model-A)
+    Detail:   Recalculated ci_high=0.8500 from 10 raw observations disagrees with reported ci_high=0.8800.
+    Values:   reported=0.8800 | expected=0.8500
+    Fix:      Update ci_high in candidate copy to 0.8500 (source CSV left untouched).
+    CopyNote: The raw numbers refused to corroborate your summary table.
+
+[18] [FAIL] STAT-PVAL-002 (MANUSCRIPT_PVALUE) [ALPHA DECISION FLIP] — Manuscript t-test claim
+    Where:    manuscript_stats.md:L5
+    Detail:   ALPHA DECISION FLIP at alpha=0.05: reported p = 0.042 (significant), recomputed p=0.0748938 (not significant).
+    Values:   reported=p = 0.042 | expected=0.0748938
+    Fix:      ALPHA DECISION FLIP at alpha=0.05: reported p = 0.042 (significant), recomputed p=0.0748938 (not significant).
+    CopyNote: Manuscript prose says one thing; the distribution tail says another.
+
+[19] [UNKNOWN] STAT-PVAL-001 (MANUSCRIPT_PVALUE) — Manuscript t-test claim
+    Where:    manuscript_stats.md:L9
+    Detail:   Missing or non-positive df for t-test; cannot recompute p-value.
+    Values:   reported=p = 0.029 | expected=None
+    Fix:      Missing or non-positive df for t-test; cannot recompute p-value.
+    CopyNote: Manuscript prose says one thing; the distribution tail says another.
+
+P-Value Recomputations:
+  - [PASS] row 1 (Baseline): t=2.5: reported p = 0.0185 | recomputed p=0.0185509 (two-tailed, pure-python)
+    Note: Consistent (two-tailed, recomputed p=0.0185509).
+  - [PASS] row 2 (Model-A): F=4.12: reported p = 0.0228 | recomputed p=0.0227471 (one-tailed, pure-python)
+    Note: Consistent (one-tailed, recomputed p=0.0227471).
+  - [PASS] row 3 (Model-B): chi2=6.5: reported p = 0.0388 | recomputed p=0.0387742 (one-tailed, pure-python)
+    Note: Consistent (one-tailed, recomputed p=0.0387742).
+  - [FAIL] [DECISION FLIP] row 4 (Survey-Arm): t=1.85: reported p = 0.042 | recomputed p=0.0748938 (two-tailed, pure-python)
+    Note: ALPHA DECISION FLIP at alpha=0.05: reported p = 0.042 (significant), recomputed p=0.0748938 (not significant).
+  - [UNKNOWN] row 5 (Subgroup-C): t=2.31: reported p = 0.029 | recomputed p=N/A (two-tailed, pure-python)
+    Note: Missing or non-positive df for t-test; cannot recompute p-value.
+  - [PASS] manuscript_stats.md:L3: F(2, 45) = 4.12, p = 0.023: reported p = 0.023 | recomputed p=0.0227471 (one-tailed, pure-python)
+    Note: Consistent (one-tailed, recomputed p=0.0227471).
+  - [FAIL] [DECISION FLIP] manuscript_stats.md:L5: t(28) = 1.85, p = 0.042: reported p = 0.042 | recomputed p=0.0748938 (two-tailed, pure-python)
+    Note: ALPHA DECISION FLIP at alpha=0.05: reported p = 0.042 (significant), recomputed p=0.0748938 (not significant).
+  - [PASS] manuscript_stats.md:L7: chi2(2, N=120) = 6.50, p = 0.039: reported p = 0.039 | recomputed p=0.0387742 (one-tailed, pure-python)
+    Note: Consistent (one-tailed, recomputed p=0.0387742).
+  - [UNKNOWN] manuscript_stats.md:L9: t() = 2.31, p = 0.029: reported p = 0.029 | recomputed p=N/A (two-tailed, pure-python)
+    Note: Missing or non-positive df for t-test; cannot recompute p-value.
+
+GRIM / GRIMMER Granularity Checks:
+  - [FAIL] row 4 (Survey-Arm):mean: mean=3.33, n=10, items=1, nearest=3.30 | SD=0.88 (FAIL)
+    Note: GRIM violation: mean 3.33 is mathematically impossible for integer sum at n=10, items=1 (nearest valid mean: 3.30). GRIMMER failed because mean already violates GRIM.
+
+Raw Sample Recalculations (source CSV untouched):
+  - Baseline (n=10): mean=0.8100, sd=0.0183, se=0.0058, median=0.8100, IQR=0.0200, 95% t-CI=[0.7969, 0.8231]
+  - Model-A (n=10): mean=0.8300, sd=0.0279, se=0.0088, median=0.8250, IQR=0.0350, 95% t-CI=[0.8100, 0.8500]
+
+Non-Destructive Candidate Fixes:
+  - row 2 (Model-A) -> pct: 71.20 => 68.00 (Percentage check k/n*100 vs pct)
+  - row 3 (Model-B) -> total_n: 20 => 19 (Subgroup sum n_pos + n_neg == total_n)
+  - row 3 (Model-B) -> ci_low/ci_high: [0.8900, 0.7900] (est=0.8400) => 0.7900 <= 0.8400 <= 0.8900 (Inverted/invalid CI [0.8900, 0.7900] for estimate=0.8400)
+  - row 4 (Survey-Arm) -> mean: 3.33 => 3.30 (GRIM check on mean=3.33 (n=10, items=1))
+  - row 4 (Survey-Arm) -> reported_p: 0.042 => 0.0748938 (Alpha decision flip)
+  - row 2 (Model-A) -> n: 25 => 10 (Raw sample recalculation mismatch)
+  - row 2 (Model-A) -> mean: 0.8550 => 0.8300 (Raw sample recalculation mismatch)
+  - row 2 (Model-A) -> sd: 0.0320 => 0.0279 (Raw sample recalculation mismatch)
+  - row 2 (Model-A) -> se: 0.0110 => 0.0088 (Raw sample recalculation mismatch)
+  - row 2 (Model-A) -> median: 0.8400 => 0.8250 (Raw sample recalculation mismatch)
+  - row 2 (Model-A) -> q25: 0.8200 => 0.8125 (Raw sample recalculation mismatch)
+  - row 2 (Model-A) -> q75: 0.8600 => 0.8475 (Raw sample recalculation mismatch)
+  - row 2 (Model-A) -> ci_low: 0.8300 => 0.8100 (Raw sample recalculation mismatch)
+  - row 2 (Model-A) -> ci_high: 0.8800 => 0.8500 (Raw sample recalculation mismatch)
+
+$ statsane audit examples/submission-eve-results/results.csv --rules examples/submission-eve-results/rules.json --format html --output ledger.html
+Wrote report to C:\Users\himan\AppData\Local\Temp\tmptv0wxq97\ledger.html
+
+$ statsane check-text examples/submission-eve-results/manuscript_stats.md
+=== Stats Sanity (statsane) v0.1.0 — Statistical Sanity Audit ===
+Target:   C:\Users\himan\PycharmProjects\Here I make my Skills\stats-sanity\stats-sanity\examples\submission-eve-results\manuscript_stats.md
+Settings: alpha=0.05 | tol=0.002 | rounding=half-even | tails=two
+Status:   [FAIL]  Sanity Score: 64/100  (Decision-Flip Hazard)
+Editor:   A p-value hopped across your alpha threshold. Reviewer 2 already uncapped the red pen.
+Counts:   PASS=2  FAIL=1  WARNING=0  UNKNOWN=1  NOT_RUN=0
+
+Red-Ink Findings (2):
+
+[1] [FAIL] STAT-PVAL-002 (MANUSCRIPT_PVALUE) [ALPHA DECISION FLIP] — t-test claim (t(28) = 1.85, p = 0.042)
+    Where:    C:\Users\himan\PycharmProjects\Here I make my Skills\stats-sanity\stats-sanity\examples\submission-eve-results\manuscript_stats.md:L5
+    Detail:   ALPHA DECISION FLIP at alpha=0.05: reported p = 0.042 (significant), recomputed p=0.0748938 (not significant).
+    Values:   reported=p = 0.042 | expected=0.0748938
+    Fix:      Replace reported p with 0.0748938 (two-tailed).
+
+[2] [UNKNOWN] STAT-PVAL-001 (MANUSCRIPT_PVALUE) — t-test claim (t() = 2.31, p = 0.029)
+    Where:    C:\Users\himan\PycharmProjects\Here I make my Skills\stats-sanity\stats-sanity\examples\submission-eve-results\manuscript_stats.md:L9
+    Detail:   Missing or non-positive df for t-test; cannot recompute p-value.
+    Values:   reported=p = 0.029 | expected=None
+    Fix:      Supply missing df or test statistic.
+
+P-Value Recomputations:
+  - [PASS] L3: F(2, 45) = 4.12, p = 0.023: reported p = 0.023 | recomputed p=0.0227471 (one-tailed, pure-python)
+  - [FAIL] [DECISION FLIP] L5: t(28) = 1.85, p = 0.042: reported p = 0.042 | recomputed p=0.0748938 (two-tailed, pure-python)
+  - [PASS] L7: chi2(2, N=120) = 6.50, p = 0.039: reported p = 0.039 | recomputed p=0.0387742 (one-tailed, pure-python)
+  - [UNKNOWN] L9: t() = 2.31, p = 0.029: reported p = 0.029 | recomputed p=N/A (two-tailed, pure-python)
+
+$ statsane grim --mean 3.33 --n 10 --sd 0.88
+=== Stats Sanity (statsane) v0.1.0 — Statistical Sanity Audit ===
+Target:   mean=3.33, n=10
+Settings: alpha=0.05 | tol=0.0001 | rounding=half-even | tails=two
+Status:   [FAIL]  Sanity Score: 64/100  (Needs Red Ink)
+Editor:   Fix these math mismatches before submitting, unless you enjoy errata notices.
+Counts:   PASS=0  FAIL=2  WARNING=0  UNKNOWN=0  NOT_RUN=0
+
+Red-Ink Findings (2):
+
+[1] [FAIL] STAT-GRIM-001 (GRIM_GRANULARITY) — GRIM check for mean=3.33 at n=10
+    Where:    mean=3.33, n=10
+    Detail:   GRIM violation: mean 3.33 is mathematically impossible for integer sum at n=10, items=1 (nearest valid mean: 3.30). GRIMMER failed because mean already violates GRIM.
+    Values:   reported=3.33 | expected=3.30
+    Fix:      Nearest valid integer-scale mean: 3.30.
+
+[2] [FAIL] STAT-GRIMMER-001 (GRIMMER_GRANULARITY) — GRIMMER check for SD=0.88
+    Where:    mean=3.33, n=10
+    Detail:   GRIM violation: mean 3.33 is mathematically impossible for integer sum at n=10, items=1 (nearest valid mean: 3.30). GRIMMER failed because mean already violates GRIM.
+    Values:   reported=0.88 | expected=None
+    Fix:      Recompute sample SD from raw integer responses.
+
+GRIM / GRIMMER Granularity Checks:
+  - [FAIL] mean=3.33, n=10: mean=3.33, n=10, items=1, nearest=3.30 | SD=0.88 (FAIL)

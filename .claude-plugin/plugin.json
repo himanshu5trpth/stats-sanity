@@ -1,0 +1,19 @@
+{
+  "name": "stats-sanity",
+  "version": "0.1.0",
+  "description": "Razor-sharp statistical copy-editor catching impossible percentages, inverted CIs, GRIM violations, and decision-flipping p-values.",
+  "author": {
+    "name": "Himanshu Tripathi"
+  },
+  "repository": "https://github.com/himanshu5trpth/stats-sanity",
+  "license": "MIT",
+  "keywords": [
+    "ai-agent-skill",
+    "statistics",
+    "grim-test",
+    "p-value-recomputation",
+    "scientific-reproducibility",
+    "decimal-arithmetic",
+    "statsane"
+  ]
+}

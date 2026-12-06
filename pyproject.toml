@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stats-sanity"
+version = "0.1.0"
+description = "Razor-sharp statistical copy-editor for results tables, confidence intervals, GRIM/GRIMMER checks, raw sample recalculations, and APA p-values."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "Himanshu Tripathi" }]
+keywords = ["statistics", "grim-test", "p-value-recomputation", "reproducibility", "ai-agent-skill"]
+
+[project.optional-dependencies]
+scipy = ["scipy>=1.10"]
+pydantic = ["pydantic>=2.0"]
+yaml = ["PyYAML>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/himanshu5trpth/stats-sanity"
+Repository = "https://github.com/himanshu5trpth/stats-sanity"
+Issues = "https://github.com/himanshu5trpth/stats-sanity/issues"
+
+[project.scripts]
+statsane = "statsane:main"
+
+[tool.setuptools]
+package-dir = { "" = "stats-sanity/scripts" }
+py-modules = ["statsane"]
+packages = ["engine"]

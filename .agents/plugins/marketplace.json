@@ -1,0 +1,13 @@
+{
+  "name": "stats-sanity-marketplace",
+  "owner": {
+    "name": "Himanshu Tripathi"
+  },
+  "plugins": [
+    {
+      "name": "stats-sanity",
+      "source": "./",
+      "description": "Audit scientific tables, confidence intervals, GRIM/GRIMMER means, raw samples, and APA p-values without modifying source files."
+    }
+  ]
+}

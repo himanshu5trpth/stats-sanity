@@ -1,0 +1,18 @@
+{
+  "name": "stats-sanity",
+  "displayName": "Stats Sanity",
+  "version": "0.1.0",
+  "description": "Audit scientific tables, confidence intervals, GRIM/GRIMMER integer-scale means, raw sample summaries, and APA p-values for arithmetic mismatches and alpha decision flips.",
+  "author": {
+    "name": "Himanshu Tripathi"
+  },
+  "homepage": "https://github.com/himanshu5trpth/stats-sanity",
+  "repository": "https://github.com/himanshu5trpth/stats-sanity",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Run /statsane on our results table and flag any impossible percentages or inverted CIs",
+    "Check this manuscript section for APA p-value decision flips and missing degrees of freedom",
+    "Verify integer-scale means with GRIM/GRIMMER and export an offline HTML Statistical Sanity Ledger"
+  ]
+}

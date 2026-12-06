@@ -1,0 +1,317 @@
+"""Comprehensive unit and CLI tests for Stats Sanity (`statsane`)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT_DIR = TESTS_DIR.parent
+
+# Support running from both raw `stats-sanity/stats-sanity/tests` and release `gh/tests`
+SRC_CANDIDATES = [
+    ROOT_DIR / "src",
+    ROOT_DIR / "stats-sanity" / "scripts",
+    ROOT_DIR / "skills" / "statsane" / "scripts",
+]
+for cand in SRC_CANDIDATES:
+    if (cand / "statsane.py").is_file():
+        if str(cand) not in sys.path:
+            sys.path.insert(0, str(cand))
+        break
+
+import statsane  # noqa: E402
+from engine.arithmetic_rules import grim_check  # noqa: E402
+from engine.models import (  # noqa: E402
+    STATUS_FAIL,
+    STATUS_PASS,
+    STATUS_UNKNOWN,
+    STATUS_WARNING,
+    scipy_available,
+)
+from engine.schema_loader import parse_apa_tests, parse_simple_yaml  # noqa: E402
+from engine.stat_recompute import (  # noqa: E402
+    chi2_p_value,
+    f_p_value,
+    norm_p_value,
+    recompute_and_compare,
+    t_p_value,
+)
+
+EXAMPLES_DIR = ROOT_DIR / "examples" / "submission-eve-results"
+CLI_PATH = Path(statsane.__file__).resolve()
+
+
+class TestPurePythonCDFs(unittest.TestCase):
+    def test_known_values_without_scipy(self) -> None:
+        self.assertAlmostEqual(norm_p_value(1.959963984540054, tails="two"), 0.05, places=6)
+        self.assertAlmostEqual(norm_p_value(1.959963984540054, tails="one"), 0.025, places=6)
+        self.assertAlmostEqual(t_p_value(2.048407, 28, tails="two"), 0.05, places=5)
+        self.assertAlmostEqual(f_p_value(4.12, 2, 45), 0.022755, places=4)
+        self.assertAlmostEqual(chi2_p_value(6.50, 2), 0.038774, places=5)
+
+    def test_optional_scipy_crosscheck(self) -> None:
+        if not scipy_available():
+            self.skipTest("scipy not installed; pure-Python CDF path tested independently")
+        pv_t = recompute_and_compare(
+            label="t-check",
+            test_type="t",
+            statistic=2.5,
+            df1=28,
+            reported_p=0.0185,
+        )
+        self.assertEqual(pv_t.backend, "pure-python+scipy")
+        self.assertIsNotNone(pv_t.scipy_max_diff)
+        self.assertLess(pv_t.scipy_max_diff, 1e-10)
+
+        pv_f = recompute_and_compare(
+            label="F-check",
+            test_type="F",
+            statistic=4.12,
+            df1=2,
+            df2=45,
+            reported_p=0.0228,
+        )
+        self.assertLess(pv_f.scipy_max_diff, 1e-10)
+
+        pv_chi = recompute_and_compare(
+            label="chi2-check",
+            test_type="chi2",
+            statistic=6.50,
+            df1=2,
+            reported_p=0.0388,
+        )
+        self.assertLess(pv_chi.scipy_max_diff, 1e-10)
+
+    def test_one_tailed_vs_two_tailed(self) -> None:
+        pv_two = recompute_and_compare(
+            label="z two",
+            test_type="z",
+            statistic=1.96,
+            reported_p=0.025,
+            tails="two",
+        )
+        self.assertEqual(pv_two.status, STATUS_FAIL)
+        self.assertTrue(pv_two.decision_flip is False)
+        self.assertIn("one-tailed", pv_two.note)
+
+        pv_one = recompute_and_compare(
+            label="z one",
+            test_type="z",
+            statistic=1.96,
+            reported_p=0.025,
+            tails="one",
+        )
+        self.assertEqual(pv_one.status, STATUS_PASS)
+
+    def test_alpha_decision_flip_and_missing_df(self) -> None:
+        flip = recompute_and_compare(
+            label="flip",
+            test_type="t",
+            statistic=1.85,
+            df1=28,
+            reported_p=0.042,
+            alpha=0.05,
+            tails="two",
+        )
+        self.assertEqual(flip.status, STATUS_FAIL)
+        self.assertTrue(flip.decision_flip)
+        self.assertAlmostEqual(flip.recomputed_p, 0.07489, places=4)
+
+        unk = recompute_and_compare(
+            label="missing-df",
+            test_type="t",
+            statistic=2.31,
+            df1=None,
+            reported_p=0.029,
+        )
+        self.assertEqual(unk.status, STATUS_UNKNOWN)
+        self.assertIsNone(unk.recomputed_p)
+
+
+class TestGrimAndArithmetic(unittest.TestCase):
+    def test_grim_impossible_and_valid(self) -> None:
+        bad = grim_check(label="bad", mean_str="3.33", n=10, items=1)
+        self.assertEqual(bad.grim_status, STATUS_FAIL)
+        self.assertFalse(bad.grim_valid)
+        self.assertEqual(bad.nearest_valid_mean, "3.30")
+
+        good = grim_check(label="good", mean_str="3.40", n=10, items=1)
+        self.assertEqual(good.grim_status, STATUS_PASS)
+        self.assertTrue(good.grim_valid)
+
+        missing = grim_check(label="missing", mean_str="3.40", n=None)
+        self.assertEqual(missing.grim_status, STATUS_UNKNOWN)
+
+    def test_grim_rounding_boundaries_half_even_vs_half_up(self) -> None:
+        # 25 / 8 = 3.125 -> 3.12 under half-even, 3.13 under half-up
+        he_pass = grim_check(label="he", mean_str="3.12", n=8, rounding="half-even")
+        self.assertEqual(he_pass.grim_status, STATUS_PASS)
+
+        he_warn = grim_check(label="he-warn", mean_str="3.13", n=8, rounding="half-even")
+        self.assertEqual(he_warn.grim_status, STATUS_WARNING)
+
+        hu_pass = grim_check(label="hu", mean_str="3.13", n=8, rounding="half-up")
+        self.assertEqual(hu_pass.grim_status, STATUS_PASS)
+
+        hu_warn = grim_check(label="hu-warn", mean_str="3.12", n=8, rounding="half-up")
+        self.assertEqual(hu_warn.grim_status, STATUS_WARNING)
+
+    def test_grimmer_sd_check(self) -> None:
+        # Valid integer sample: [3, 3, 4, 4, 3, 3, 4, 4, 3, 3] -> n=10, S=34, mean=3.40
+        # SS = 6*9 + 4*16 = 54 + 64 = 118 -> var = (118 - 115.6)/9 = 2.4/9 = 0.266666 -> sd = 0.516398 -> 0.52
+        valid_sd = grim_check(label="sd-ok", mean_str="3.40", n=10, sd_str="0.52")
+        self.assertEqual(valid_sd.grim_status, STATUS_PASS)
+        self.assertEqual(valid_sd.grimmer_status, STATUS_PASS)
+
+        # Impossible SD=0.50 at n=10, mean=3.40
+        bad_sd = grim_check(label="sd-bad", mean_str="3.40", n=10, sd_str="0.50")
+        self.assertEqual(bad_sd.grimmer_status, STATUS_FAIL)
+
+    def test_yaml_parser_and_apa_parser(self) -> None:
+        yml = """
+alpha: 0.05
+rounding: half-up
+percentage_checks:
+  - k: k
+    n: n
+    pct: pct
+    scale: 100
+"""
+        parsed = parse_simple_yaml(yml)
+        self.assertEqual(parsed["alpha"], 0.05)
+        self.assertEqual(parsed["rounding"], "half-up")
+        self.assertEqual(parsed["percentage_checks"][0]["pct"], "pct")
+
+        claims = parse_apa_tests(
+            "Result: t(28) = 1.85, p = .042 (one-tailed). Also F(2, 45) = 4.12, p = 0.023 and t() = 2.1, p = 0.04."
+        )
+        self.assertEqual(len(claims), 3)
+        self.assertEqual(claims[0].tails, "one")
+        self.assertEqual(claims[1].test_type, "F")
+        self.assertIsNone(claims[2].df1)
+
+
+class TestEndToEndFixturesAndNonOverwrite(unittest.TestCase):
+    def test_clean_control_passes(self) -> None:
+        report = statsane.audit_target(
+            EXAMPLES_DIR / "clean_results.csv",
+            rules_path=EXAMPLES_DIR / "rules.json",
+        )
+        self.assertEqual(report.status, STATUS_PASS)
+        self.assertEqual(report.summary_counts["fail"], 0)
+        self.assertEqual(report.summary_counts["warning"], 0)
+        self.assertEqual(report.sanity_score, 100)
+
+    def test_submission_eve_fixture_catches_all_planted_errors_without_overwriting(self) -> None:
+        csv_path = EXAMPLES_DIR / "results.csv"
+        before_hash = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+
+        report = statsane.audit_target(EXAMPLES_DIR)
+        after_hash = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+        self.assertEqual(before_hash, after_hash)
+
+        self.assertEqual(report.status, STATUS_FAIL)
+        categories = {f.category for f in report.findings}
+        self.assertIn("PERCENTAGE_CONSISTENCY", categories)
+        self.assertIn("SUBGROUP_SUM", categories)
+        self.assertIn("CI_ORDERING", categories)
+        self.assertIn("GRIM_GRANULARITY", categories)
+        self.assertIn("PVALUE_RECOMPUTATION", categories)
+        self.assertIn("RAW_SAMPLE_RECALC", categories)
+        self.assertTrue(any(f.decision_flip for f in report.findings))
+        self.assertTrue(any(f.status == STATUS_UNKNOWN for f in report.findings))
+        self.assertGreater(len(report.candidate_fixes), 0)
+
+    def test_all_cli_subcommands_and_options(self) -> None:
+        def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, str(CLI_PATH), *args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        res_ver = run_cli("--version")
+        self.assertEqual(res_ver.returncode, 0)
+        self.assertIn("statsane", res_ver.stdout)
+
+        res_doc = run_cli("doctor", "--format", "json")
+        self.assertEqual(res_doc.returncode, 0)
+        doc_json = json.loads(res_doc.stdout)
+        self.assertTrue(doc_json["pure_python_core"])
+
+        res_clean = run_cli(
+            "audit",
+            str(EXAMPLES_DIR / "clean_results.csv"),
+            "--rules",
+            str(EXAMPLES_DIR / "rules.json"),
+            "--quiet",
+        )
+        self.assertEqual(res_clean.returncode, 0)
+        self.assertIn("PASS", res_clean.stdout)
+
+        # Warning + --fail-on-warn exit code check
+        res_warn_ok = run_cli("grim", "--mean", "3.13", "--n", "8", "--rounding", "half-even")
+        self.assertEqual(res_warn_ok.returncode, 0)
+        res_warn_fail = run_cli("grim", "--mean", "3.13", "--n", "8", "--rounding", "half-even", "--fail-on-warn")
+        self.assertEqual(res_warn_fail.returncode, 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            html_out = tmp_p / "ledger.html"
+            cand_out = tmp_p / "candidates.json"
+            cfg_path = tmp_p / "cfg.json"
+            cfg_path.write_text(json.dumps({"alpha": 0.05, "rounding": "half-even", "verbose": True}), encoding="utf-8")
+
+            res_demo = run_cli(
+                "demo",
+                "--config",
+                str(cfg_path),
+                "--format",
+                "html",
+                "--output",
+                str(html_out),
+                "--candidate-output",
+                str(cand_out),
+            )
+            self.assertEqual(res_demo.returncode, 1)
+            self.assertTrue(html_out.is_file())
+            self.assertTrue(cand_out.is_file())
+            html_text = html_out.read_text(encoding="utf-8")
+            self.assertIn("Statistical Sanity Ledger", html_text)
+            self.assertIn("ALPHA FLIP", html_text)
+
+            # Dry-run should not write output file
+            dry_out = tmp_p / "should_not_exist.md"
+            res_dry = run_cli(
+                "check-text",
+                str(EXAMPLES_DIR / "manuscript_stats.md"),
+                "--format",
+                "markdown",
+                "--output",
+                str(dry_out),
+                "--dry-run",
+            )
+            self.assertEqual(res_dry.returncode, 1)
+            self.assertFalse(dry_out.exists())
+
+            # Recompute subcommand
+            res_rec = run_cli("recompute", "--test", "t", "--stat", "1.96", "--df", "1000", "--tails", "one", "--reported-p", "0.025")
+            self.assertEqual(res_rec.returncode, 0)
+
+            # install-host subcommand
+            ws = tmp_p / "ws"
+            ws.mkdir()
+            res_inst = run_cli("install-host", "antigravity", "--workspace", str(ws))
+            self.assertEqual(res_inst.returncode, 0)
+            self.assertTrue((ws / ".agent" / "skills" / "statsane" / "SKILL.md").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
