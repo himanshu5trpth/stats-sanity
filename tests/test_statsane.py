@@ -109,6 +109,41 @@ class TestPurePythonCDFs(unittest.TestCase):
         )
         self.assertEqual(pv_one.status, STATUS_PASS)
 
+    def test_reported_p_bounds_at_alpha(self) -> None:
+        # z = 2 gives a two-sided p-value of about .0455.
+        cases = [
+            ("<", .10, None, STATUS_PASS, False),
+            ("<=", .10, None, STATUS_PASS, False),
+            ("<", .05, True, STATUS_PASS, False),
+            ("<=", .05, None, STATUS_PASS, False),
+            ("<=", .049, True, STATUS_PASS, False),
+            (">", .01, None, STATUS_PASS, False),
+            (">=", .01, None, STATUS_PASS, False),
+            (">", .05, False, STATUS_FAIL, True),
+            (">=", .05, False, STATUS_FAIL, True),
+            ("<", .04, True, STATUS_FAIL, False),
+            ("=", .046, True, STATUS_PASS, False),
+        ]
+        for op, bound, reported_sig, status, flip in cases:
+            with self.subTest(op=op, bound=bound):
+                check = recompute_and_compare(
+                    label="bound", test_type="z", statistic=2,
+                    reported_p=bound, reported_op=op, alpha=.05, tails="two",
+                )
+                self.assertIs(check.reported_sig, reported_sig)
+                self.assertEqual(check.status, status)
+                self.assertIs(check.decision_flip, flip)
+                if status == STATUS_FAIL and not flip:
+                    self.assertIn("Numeric mismatch", check.note)
+
+    def test_check_text_accepts_ambiguous_upper_bound(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(CLI_PATH), "check-text", "--text", "z = 2, p < .10"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("DECISION FLIP", proc.stdout)
+
     def test_alpha_decision_flip_and_missing_df(self) -> None:
         flip = recompute_and_compare(
             label="flip",

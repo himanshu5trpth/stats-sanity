@@ -378,9 +378,12 @@ def recompute_and_compare(
             note=f"Reported p={reported_p} is outside [0, 1].",
         )
 
-    # Significance decision at alpha
-    if reported_op in ("<", "<="):
-        rep_sig = reported_p <= alpha
+    # A bound implies a decision only if all p-values it allows
+    # fall on the same side of the strict significance threshold.
+    if reported_op == "<":
+        rep_sig = True if reported_p <= alpha else None
+    elif reported_op == "<=":
+        rep_sig = True if reported_p < alpha else None
     elif reported_op in (">", ">="):
         rep_sig = False if reported_p >= alpha else None
     else:
