@@ -1,6 +1,6 @@
 {
   "name": "stats-sanity",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Razor-sharp statistical copy-editor catching impossible percentages, inverted CIs, GRIM violations, and decision-flipping p-values.",
   "author": {
     "name": "Himanshu Tripathi"

@@ -1,7 +1,7 @@
 {
   "name": "stats-sanity",
   "displayName": "Stats Sanity",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Audit scientific tables, confidence intervals, GRIM/GRIMMER integer-scale means, raw sample summaries, and APA p-values for arithmetic mismatches and alpha decision flips.",
   "author": {
     "name": "Himanshu Tripathi"

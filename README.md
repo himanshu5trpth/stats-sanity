@@ -6,7 +6,7 @@
 
 *Your p-value crossed 0.05 in the wrong direction, and those percentages do not add up to 100.*
 
-[![MIT license](https://img.shields.io/badge/license-MIT-287c65)](LICENSE) [![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-4268b2)](#status) [![Platforms](https://img.shields.io/badge/platforms-ChatGPT%20%7C%20Codex%20%7C%20Claude%20%7C%20Antigravity-6957a0)](#platform-packages) [![CI workflow](https://img.shields.io/badge/CI-unittest-3b82f6)](.github/workflows/ci.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-287c65)](LICENSE) [![Version 0.1.1](https://img.shields.io/badge/version-0.1.1-4268b2)](#status) [![Platforms](https://img.shields.io/badge/platforms-ChatGPT%20%7C%20Codex%20%7C%20Claude%20%7C%20Antigravity-6957a0)](#platform-packages) [![CI workflow](https://img.shields.io/badge/CI-unittest-3b82f6)](.github/workflows/ci.yml)
 
 </div>
 
@@ -29,7 +29,7 @@ A paper or experiment dashboard can look polished while hiding silent arithmetic
 
 ![Stats Sanity terminal and Statistical Sanity Ledger walkthrough](assets/demo.gif)
 
-[Read the full recorded command transcript](assets/demo-transcript.txt)
+[Read the original v0.1.0 demo transcript](assets/demo-transcript.txt)
 
 ## Platform packages
 
@@ -120,7 +120,13 @@ Supported options: `--rules`, `--raw-samples`, `--alpha`, `--tol`, `--rounding {
 
 ## Status
 
-Version 0.1.0 runs with zero third-party dependencies on Python 3.10 and newer and includes a `unittest` suite in `tests/test_statsane.py` plus a GitHub Actions workflow in `.github/workflows/ci.yml`.
+Version 0.1.1 runs with zero third-party dependencies on Python 3.10 and newer and includes a `unittest` suite in `tests/test_statsane.py` plus a GitHub Actions workflow in `.github/workflows/ci.yml`.
+
+## What's new in 0.1.1
+
+A reported bound like `p < .10` no longer triggers a false significance flip at `alpha = .05`. Stats Sanity still checks whether the recomputed p-value satisfies the reported bound and flags real decision flips.
+
+[Full changelog](CHANGELOG.md)
 
 ## License
 

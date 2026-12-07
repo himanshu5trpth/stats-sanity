@@ -7,7 +7,7 @@ from typing import Any
 
 PROJECT_NAME = "Stats Sanity"
 ALIAS = "statsane"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 STATUS_PASS = "PASS"
 STATUS_FAIL = "FAIL"

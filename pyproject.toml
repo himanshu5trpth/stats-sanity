@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stats-sanity"
-version = "0.1.0"
+version = "0.1.1"
 description = "Razor-sharp statistical copy-editor for results tables, confidence intervals, GRIM/GRIMMER checks, raw sample recalculations, and APA p-values."
 readme = "README.md"
 license = { file = "LICENSE" }
