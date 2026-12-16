@@ -36,7 +36,11 @@ from engine.models import (  # noqa: E402
 )
 from engine.schema_loader import parse_apa_tests, parse_simple_yaml  # noqa: E402
 from engine.stat_recompute import (  # noqa: E402
+    adjustment_check,
+    bh_adjust,
+    bonferroni_adjust,
     chi2_p_value,
+    diagnose_adjustment,
     f_p_value,
     holm_adjust,
     holm_check,
@@ -224,6 +228,95 @@ class TestHolmFamily(unittest.TestCase):
         self.assertEqual([str(v) for v in holm_adjust(["0.4", "0.6"])], ["0.8", "0.8"])
         with self.assertRaises(ValueError):
             holm_check(["0.01"], [])
+
+
+class TestBonferroniAndBenjaminiHochberg(unittest.TestCase):
+    RAW = ["0.03", "0.01", "0.011", "0.60"]
+
+    def test_bonferroni_values_and_cap(self) -> None:
+        self.assertEqual(
+            [str(v) for v in bonferroni_adjust(self.RAW)], ["0.12", "0.04", "0.044", "1"]
+        )
+        self.assertEqual([str(v) for v in bonferroni_adjust(["0.3"])], ["0.3"])
+
+    def test_bh_step_up_keeps_input_order_and_running_minimum(self) -> None:
+        # Sorted 0.01, 0.011, 0.03, 0.60 give 0.04, 0.022, 0.04, 0.60 before the
+        # running minimum from the top rank: 0.011 pulls 0.01 down to 0.022.
+        adjusted = bh_adjust(self.RAW)
+        self.assertEqual([str(v) for v in adjusted], ["0.04", "0.022", "0.022", "0.60"])
+        self.assertEqual(adjusted[1], adjusted[2])
+
+    def test_bh_second_hand_checked_family(self) -> None:
+        adjusted = bh_adjust(["0.01", "0.04", "0.03", "0.005"])
+        self.assertEqual([str(v) for v in adjusted], ["0.02", "0.04", "0.04", "0.02"])
+
+    def test_methods_differ_on_the_same_family(self) -> None:
+        holm = [str(v) for v in holm_adjust(self.RAW)]
+        self.assertEqual(holm, ["0.06", "0.04", "0.04", "0.60"])
+        self.assertNotEqual(holm, [str(v) for v in bh_adjust(self.RAW)])
+        self.assertNotEqual(holm, [str(v) for v in bonferroni_adjust(self.RAW)])
+
+    def test_bonferroni_check_flags_only_the_first_row(self) -> None:
+        rows = adjustment_check(self.RAW, ["0.12", "0.04", "0.044", "1"], "bonferroni")
+        self.assertFalse(any(r["value_mismatch"] for r in rows))
+        self.assertEqual([r["decision_flip"] for r in rows], [True, False, False, False])
+
+    def test_bh_correct_report_has_no_flip(self) -> None:
+        rows = adjustment_check(self.RAW, ["0.04", "0.022", "0.022", "0.60"], "bh")
+        self.assertFalse(any(r["value_mismatch"] for r in rows))
+        self.assertFalse(any(r["decision_flip"] for r in rows))
+
+    def test_bh_value_mismatch_without_a_flip(self) -> None:
+        rows = adjustment_check(self.RAW, ["0.04", "0.022", "0.03", "0.60"], "bh")
+        self.assertEqual([r["value_mismatch"] for r in rows], [False, False, True, False])
+        self.assertFalse(rows[2]["decision_flip"])
+
+    def test_holm_values_labelled_as_bh_are_flagged(self) -> None:
+        rows = adjustment_check(self.RAW, ["0.06", "0.04", "0.04", "0.60"], "bh")
+        self.assertEqual([r["value_mismatch"] for r in rows], [True, True, True, False])
+
+    def test_bh_boundary_uses_strict_less_than(self) -> None:
+        row = adjustment_check(["0.025", "0.9"], ["0.05", "0.9"], "bh")[0]
+        self.assertFalse(row["value_mismatch"])
+        self.assertTrue(row["decision_flip"])
+
+    def test_adjustment_check_holm_matches_holm_check(self) -> None:
+        reported = ["0.06", "0.04", "0.045", "0.60"]
+        self.assertEqual(
+            adjustment_check(self.RAW, reported, "holm"), holm_check(self.RAW, reported)
+        )
+
+    def test_diagnose_names_matching_methods(self) -> None:
+        holm_only = diagnose_adjustment(self.RAW, ["0.06", "0.04", "0.04", "0.60"])
+        self.assertEqual(
+            holm_only, {"bonferroni": False, "holm": True, "bh": False, "unadjusted": False}
+        )
+        self.assertTrue(diagnose_adjustment(self.RAW, ["0.04", "0.022", "0.022", "0.60"])["bh"])
+
+    def test_diagnose_catches_unadjusted_values_labelled_as_corrected(self) -> None:
+        flags = diagnose_adjustment(self.RAW, self.RAW)
+        self.assertTrue(flags["unadjusted"])
+        self.assertFalse(any(flags[m] for m in ("bonferroni", "holm", "bh")))
+
+    def test_single_p_value_matches_every_method(self) -> None:
+        flags = diagnose_adjustment(["0.2"], ["0.2"])
+        self.assertTrue(all(flags.values()))
+
+    def test_invalid_inputs(self) -> None:
+        for fn in (bonferroni_adjust, bh_adjust):
+            with self.assertRaises(ValueError):
+                fn([])
+            for bad in ("NaN", "Infinity", -0.1, 1.1, "bad"):
+                with self.assertRaises(ValueError):
+                    fn([bad])
+        with self.assertRaises(ValueError):
+            adjustment_check(self.RAW, self.RAW, "sidak")
+        with self.assertRaises(ValueError):
+            adjustment_check(self.RAW, self.RAW[:2], "bh")
+        with self.assertRaises(ValueError):
+            adjustment_check(self.RAW, self.RAW, "bh", alpha=1)
+        with self.assertRaises(ValueError):
+            diagnose_adjustment(self.RAW, self.RAW[:3])
 
 
 class TestGrimAndArithmetic(unittest.TestCase):
