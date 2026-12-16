@@ -38,6 +38,8 @@ from engine.schema_loader import parse_apa_tests, parse_simple_yaml  # noqa: E40
 from engine.stat_recompute import (  # noqa: E402
     chi2_p_value,
     f_p_value,
+    holm_adjust,
+    holm_check,
     norm_p_value,
     recompute_and_compare,
     t_p_value,
@@ -167,6 +169,61 @@ class TestPurePythonCDFs(unittest.TestCase):
         )
         self.assertEqual(unk.status, STATUS_UNKNOWN)
         self.assertIsNone(unk.recomputed_p)
+
+
+class TestHolmFamily(unittest.TestCase):
+    RAW = ["0.03", "0.01", "0.011", "0.60"]
+
+    def test_decision_flip_fixture_keeps_input_order(self) -> None:
+        adjusted = holm_adjust(self.RAW)
+        self.assertEqual([str(v) for v in adjusted], ["0.06", "0.04", "0.04", "0.60"])
+        # The two equal adjusted values need the running maximum:
+        # 0.011 * 3 = 0.033 would otherwise sit below 0.01 * 4 = 0.04.
+        self.assertEqual(adjusted[1], adjusted[2])
+
+    def test_correct_report_still_shows_the_adjustment_flip(self) -> None:
+        rows = holm_check(self.RAW, ["0.06", "0.04", "0.04", "0.60"])
+        self.assertFalse(any(r["value_mismatch"] for r in rows))
+        self.assertEqual([r["decision_flip"] for r in rows], [True, False, False, False])
+
+    def test_unadjusted_values_flip_only_the_first_decision(self) -> None:
+        rows = holm_check(self.RAW, self.RAW)
+        self.assertEqual([r["decision_flip"] for r in rows], [True, False, False, False])
+        self.assertEqual([r["value_mismatch"] for r in rows], [True, True, True, False])
+
+    def test_wrong_adjusted_value_without_a_decision_flip(self) -> None:
+        rows = holm_check(self.RAW, ["0.06", "0.04", "0.045", "0.60"])
+        self.assertEqual([r["value_mismatch"] for r in rows], [False, False, True, False])
+        self.assertFalse(rows[2]["decision_flip"])
+
+    def test_report_cannot_create_a_flip(self) -> None:
+        row = holm_check([0.04], [0.08])[0]
+        self.assertTrue(row["value_mismatch"])
+        self.assertFalse(row["decision_flip"])
+
+    def test_alpha_boundary_and_tolerance(self) -> None:
+        row = holm_check(["0.025", "0.9"], ["0.0495", "0.9"])[0]
+        self.assertFalse(row["value_mismatch"])
+        self.assertTrue(row["decision_flip"])
+
+    def test_invalid_inputs(self) -> None:
+        with self.assertRaises(ValueError):
+            holm_adjust([])
+        for bad in ("NaN", "Infinity", -0.1, 1.1, "bad"):
+            with self.assertRaises(ValueError):
+                holm_check([bad], [0.1])
+            with self.assertRaises(ValueError):
+                holm_check([0.1], [bad])
+        with self.assertRaises(ValueError):
+            holm_check([0.1], [0.1], alpha=0)
+        with self.assertRaises(ValueError):
+            holm_check([0.1], [0.1], tol=-1)
+
+    def test_caps_at_one_and_rejects_length_mismatch(self) -> None:
+        self.assertEqual([str(v) for v in holm_adjust(["0.6", "0.9"])], ["1", "1"])
+        self.assertEqual([str(v) for v in holm_adjust(["0.4", "0.6"])], ["0.8", "0.8"])
+        with self.assertRaises(ValueError):
+            holm_check(["0.01"], [])
 
 
 class TestGrimAndArithmetic(unittest.TestCase):

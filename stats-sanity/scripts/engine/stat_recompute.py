@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .models import (
@@ -466,3 +467,67 @@ def recompute_and_compare(
         scipy_max_diff=scipy_diff,
         note=" ".join(note_parts),
     )
+
+
+def _probability(value: float | str) -> Decimal:
+    try:
+        p = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ValueError("Expected a probability in [0, 1]") from exc
+    if not p.is_finite() or not 0 <= p <= 1:
+        raise ValueError("Expected a probability in [0, 1]")
+    return p
+
+
+def holm_adjust(raw_p: list[float | str]) -> list[Decimal]:
+    """Holm-Bonferroni adjusted p-values for one family, in the input order.
+
+    Inputs are converted with ``Decimal(str(p))`` so decimal literals such as
+    ``0.011`` are not distorted by binary floats. Adjusted values use the
+    running maximum over the sorted raw values and are capped at 1.
+    """
+    if not raw_p:
+        raise ValueError("A Holm family cannot be empty")
+    values = [_probability(p) for p in raw_p]
+    m = len(values)
+    order = sorted(range(m), key=lambda i: values[i])
+    adjusted: list[Decimal] = [Decimal(0)] * m
+    running = Decimal(0)
+    for rank, idx in enumerate(order):
+        running = max(running, min(Decimal(1), values[idx] * (m - rank)))
+        adjusted[idx] = running
+    return adjusted
+
+
+def holm_check(
+    raw_p: list[float | str],
+    reported_adj: list[float | str],
+    alpha: float | str = "0.05",
+    tol: float | str = "0.0005",
+) -> list[dict[str, Any]]:
+    """Compare reported adjusted p-values with a Holm recomputation, row by row.
+
+    value_mismatch compares reported and recomputed adjusted p-values
+    using an absolute tolerance. decision_flip compares the raw decision
+    with the recomputed Holm decision, using strict p < alpha throughout.
+    """
+    if len(raw_p) != len(reported_adj):
+        raise ValueError("raw_p and reported_adj must have the same length")
+    cutoff = _probability(alpha)
+    if not 0 < cutoff < 1:
+        raise ValueError("alpha must be strictly between 0 and 1")
+    tolerance = _probability(tol)
+    rows: list[dict[str, Any]] = []
+    for raw, rep, adj in zip(raw_p, reported_adj, holm_adjust(raw_p)):
+        raw_d = Decimal(str(raw))
+        rep_d = _probability(rep)
+        rows.append(
+            {
+                "raw_p": raw_d,
+                "reported_adj": rep_d,
+                "recomputed_adj": adj,
+                "value_mismatch": abs(rep_d - adj) > tolerance,
+                "decision_flip": (raw_d < cutoff) != (adj < cutoff),
+            }
+        )
+    return rows
