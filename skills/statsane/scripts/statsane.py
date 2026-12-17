@@ -35,6 +35,7 @@ from engine.models import (
     score_and_verdict,
     yaml_available,
 )
+from engine.adjustments import audit_family, audit_table_adjustments, normalise_method, DEFAULT_TOL, METHOD_LABELS
 from engine.reporters import render_html_ledger, render_json, render_markdown, render_terminal
 from engine.sample_recalc import compare_samples_to_table
 from engine.schema_loader import (
@@ -230,8 +231,14 @@ def audit_target(
     tol: float = 1e-4,
     rounding: str = "half-even",
     tails: str = "two",
+    adjustment_method: str | None = None,
+    adjustment_tol: str | float | None = None,
 ) -> AuditReport:
-    """Audit a table file or directory (plus optional rules, raw samples, and prose)."""
+    """Audit a table file or directory (plus optional rules, raw samples, and prose).
+
+    A table with a raw and an adjusted p-value column (``raw_p`` / ``p_adj``, or ``adjustment`` in the rules) also
+    gets its multiple-testing adjustments checked per family; ``adjustment_method`` overrides the rules.
+    """
     p = Path(target_path)
     if not p.exists():
         raise FileNotFoundError(f"Audit target not found: {p}")
@@ -298,7 +305,18 @@ def audit_target(
         if key in counts:
             counts[key] += 1
 
+    adjustment_checks: dict[int, list[dict[str, Any]]] = {}
+    adjustment_families: list[dict[str, Any]] = []
     if table:
+        adjustment_checks, adjustment_findings, adjustment_families = audit_table_adjustments(
+            table.rows,
+            [_row_label(row, i) for i, row in enumerate(table.rows, start=1)],
+            rules,
+            alpha=eff_alpha,
+            method=adjustment_method,
+            tol=adjustment_tol,
+        )
+        findings.extend(adjustment_findings)
         for idx, row in enumerate(table.rows, start=1):
             label = _row_label(row, idx)
             r_findings, r_grims, r_cands, r_checks = audit_row_arithmetic(
@@ -347,6 +365,7 @@ def audit_target(
                             )
                         )
 
+            r_checks.extend(adjustment_checks.get(idx - 1, []))
             for ch in r_checks:
                 bump(ch["status"])
             row_status = _worst_status([ch["status"] for ch in r_checks])
@@ -436,7 +455,64 @@ def audit_target(
             "scipy_available": scipy_available(),
             "pydantic_available": pydantic_available(),
             "yaml_available": yaml_available(),
+            **({"adjustment_families": adjustment_families} if adjustment_families else {}),
         },
+    )
+
+
+def audit_adjustment_values(
+    raw_p: list[str],
+    reported_adj: list[str],
+    *,
+    method: str | None,
+    alpha: float = 0.05,
+    tol: str | float = DEFAULT_TOL,
+) -> AuditReport:
+    """Audit one family of reported adjusted p-values given on the command line."""
+    if len(raw_p) != len(reported_adj):
+        raise ValueError("--raw-p and --reported-adj must have the same number of values")
+    labels = [f"p {i}" for i in range(1, len(raw_p) + 1)]
+    checks, findings, summary = audit_family(
+        labels,
+        list(raw_p),
+        list(reported_adj),
+        method=method,
+        alpha=alpha,
+        tol=tol,
+        family_name="command line",
+        explicit=method is not None,
+    )
+    counts = {"pass": 0, "fail": 0, "warning": 0, "unknown": 0, "not_run": 0}
+    row_audits = []
+    for idx, (label, row_checks) in enumerate(zip(labels, checks), start=1):
+        for ch in row_checks:
+            counts[ch["status"].lower()] = counts.get(ch["status"].lower(), 0) + 1
+        row_audits.append(
+            RowAudit(
+                row_index=idx,
+                row_label=label,
+                status=_worst_status([ch["status"] for ch in row_checks]),
+                checks=row_checks,
+                raw_values={"raw_p": raw_p[idx - 1], "reported_adj": reported_adj[idx - 1]},
+            )
+        )
+    if not any(counts.values()):
+        counts["not_run"] = 1
+    score, overall_status, verdict, quip = score_and_verdict(counts, findings)
+    return AuditReport(
+        target="<command line>",
+        alpha=alpha,
+        tol=float(tol),
+        rounding="half-even",
+        tails="two",
+        status=overall_status,
+        sanity_score=score,
+        verdict=verdict,
+        verdict_quip=quip,
+        summary_counts=counts,
+        findings=findings,
+        row_audits=row_audits,
+        metadata={"adjustment_families": [summary]},
     )
 
 
@@ -532,6 +608,21 @@ def _add_common_flags(p: argparse.ArgumentParser, *, is_subparser: bool = False)
     p.add_argument("--dry-run", action="store_true", default=sup if is_subparser else False, help="Preview outputs/installs without writing files.")
 
 
+def _add_adjustment_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--adjustment-method",
+        choices=["bonferroni", "holm", "bh"],
+        default=None,
+        help="Procedure the reported adjusted p-values claim. Default: the rules file or a method column, "
+        "otherwise the procedures that reproduce them are diagnosed.",
+    )
+    p.add_argument(
+        "--adjust-tol",
+        default=None,
+        help=f"Absolute tolerance for adjusted p-values (default: rules adjustment.tol, else {DEFAULT_TOL}).",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=ALIAS,
@@ -550,6 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_aud = sub.add_parser("audit", parents=[sub_common], help="Audit a results table (CSV/TSV/JSON) or experiment directory.")
     p_aud.add_argument("target", help="Path to results CSV/TSV/JSON or experiment directory.")
+    _add_adjustment_flags(p_aud)
 
     p_txt = sub.add_parser("check-text", parents=[sub_common], help="Check APA/manuscript test strings in a file or inline text.")
     p_txt.add_argument("source", nargs="?", default=None, help="Path to Markdown/text file or inline APA string.")
@@ -562,6 +654,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_grim.add_argument("--n", dest="opt_n", type=int, default=None, help="Sample size n.")
     p_grim.add_argument("--sd", default=None, help="Optional reported sample SD string for GRIMMER.")
     p_grim.add_argument("--items", type=int, default=1, help="Number of integer items in the scale (default: 1).")
+
+    p_adj = sub.add_parser(
+        "adjust", parents=[sub_common], help="Check reported adjusted p-values (Bonferroni, Holm, Benjamini-Hochberg)."
+    )
+    p_adj.add_argument("--raw-p", nargs="+", required=True, metavar="P", help="Raw p-values of one family, in order.")
+    p_adj.add_argument(
+        "--reported-adj", nargs="+", required=True, metavar="P", help="Reported adjusted p-values, same order."
+    )
+    _add_adjustment_flags(p_adj)
 
     p_rec = sub.add_parser("recompute", parents=[sub_common], help="Recompute exact p-value for z, t, F, or chi2.")
     p_rec.add_argument("--test", required=True, choices=["z", "t", "F", "f", "chi2"], help="Test distribution.")
@@ -639,9 +740,22 @@ def main(argv: list[str] | None = None) -> int:
                 tol=tol,
                 rounding=rounding,
                 tails=tails,
+                adjustment_method=args.adjustment_method,
+                adjustment_tol=args.adjust_tol,
             )
             _write_or_print(_format_report(report, fmt, verbose=verbose, quiet=quiet), output, dry_run=dry_run)
             _maybe_write_candidates(report, args.candidate_output, dry_run=dry_run)
+            return _exit_code(report, fail_on_warn=fail_on_warn)
+
+        if args.command == "adjust":
+            report = audit_adjustment_values(
+                args.raw_p,
+                args.reported_adj,
+                method=normalise_method(args.adjustment_method),
+                alpha=alpha,
+                tol=args.adjust_tol if args.adjust_tol is not None else DEFAULT_TOL,
+            )
+            _write_or_print(_format_report(report, fmt, verbose=verbose, quiet=quiet), output, dry_run=dry_run)
             return _exit_code(report, fail_on_warn=fail_on_warn)
 
         if args.command == "demo":

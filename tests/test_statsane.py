@@ -27,6 +27,7 @@ for cand in SRC_CANDIDATES:
 
 import statsane  # noqa: E402
 from engine.arithmetic_rules import grim_check  # noqa: E402
+from engine.adjustments import audit_family, audit_table_adjustments, normalise_method  # noqa: E402
 from engine.models import (  # noqa: E402
     STATUS_FAIL,
     STATUS_PASS,
@@ -496,6 +497,253 @@ class TestEndToEndFixturesAndNonOverwrite(unittest.TestCase):
             res_inst = run_cli("install-host", "antigravity", "--workspace", str(ws))
             self.assertEqual(res_inst.returncode, 0)
             self.assertTrue((ws / ".agent" / "skills" / "statsane" / "SKILL.md").is_file())
+
+
+ADJ_HEADER = "row_id,family,raw_p,p_adj,method\n"
+
+
+def _write_table(directory: Path, body: str, header: str = ADJ_HEADER, name: str = "results.csv") -> Path:
+    path = directory / name
+    path.write_text(header + body, encoding="utf-8")
+    return path
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, str(CLI_PATH), *args], capture_output=True, text=True, check=False)
+
+
+class TestAdjustmentAuditFlow(unittest.TestCase):
+    """Bonferroni, Holm and BH checks reached through audit_target, the CLI and the report formats."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _audit(self, body: str, **kw):
+        return statsane.audit_target(_write_table(self.dir, body), **kw)
+
+    def test_normalise_method(self) -> None:
+        self.assertEqual(normalise_method("Benjamini-Hochberg"), "bh")
+        self.assertEqual(normalise_method("FDR"), "bh")
+        self.assertEqual(normalise_method("Holm-Bonferroni"), "holm")
+        self.assertIsNone(normalise_method(" "))
+        with self.assertRaises(ValueError):
+            normalise_method("sidak")
+
+    def test_correct_bonferroni_family_passes_with_method_column(self) -> None:
+        report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,0.001,0.003,bonferroni\nc,f1,0.5,1,bonferroni\n")
+        adj = [f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"]
+        self.assertEqual(adj, [])
+        self.assertEqual(report.metadata["adjustment_families"][0]["status"], STATUS_PASS)
+        self.assertTrue(all(any(c["rule_id"] == "STAT-ADJ-000" for c in r.checks) for r in report.row_audits))
+
+    def test_wrong_value_that_flips_the_decision_is_a_critical_fail(self) -> None:
+        report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.04,bonferroni\nc,f1,0.03,0.09,bonferroni\n")
+        flips = [f for f in report.findings if f.decision_flip]
+        self.assertEqual([f.location for f in flips], ["row 2 (b)"])
+        self.assertEqual(flips[0].rule_id, "STAT-ADJ-002")
+        self.assertEqual(flips[0].severity, "critical")
+        self.assertEqual(report.status, STATUS_FAIL)
+
+    def test_value_mismatch_without_flip_is_a_high_fail(self) -> None:
+        report = self._audit("a,f1,0.001,0.004,bonferroni\nb,f1,0.5,1,bonferroni\nc,f1,0.6,1,bonferroni\n")
+        found = [f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"]
+        self.assertEqual([(f.rule_id, f.status, f.decision_flip) for f in found], [("STAT-ADJ-001", STATUS_FAIL, False)])
+
+    def test_correct_value_whose_correction_changes_the_decision_is_only_a_warning(self) -> None:
+        report = self._audit("a,f1,0.03,0.09,bonferroni\nb,f1,0.5,1,bonferroni\nc,f1,0.7,1,bonferroni\n")
+        found = [f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"]
+        self.assertEqual([(f.rule_id, f.status, f.decision_flip) for f in found], [("STAT-ADJ-006", STATUS_WARNING, False)])
+        self.assertEqual(report.status, STATUS_WARNING)
+
+    def test_families_are_checked_separately(self) -> None:
+        body = "a,f1,0.01,0.02,holm\nb,f1,0.04,0.04,holm\nc,f2,0.01,0.01,holm\n"
+        report = self._audit(body)
+        # f1 has two tests, f2 one: Holm 0.01 -> 0.02, 0.04 -> 0.04; f2 stays 0.01.
+        self.assertEqual([f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], [])
+        self.assertEqual({s["family"] for s in report.metadata["adjustment_families"]}, {"f1", "f2"})
+
+    def test_method_option_overrides_the_method_column(self) -> None:
+        body = "a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.06,bonferroni\nc,f1,0.03,0.09,bonferroni\n"
+        report = self._audit(body, adjustment_method="holm")
+        self.assertTrue(any(f.rule_id in ("STAT-ADJ-001", "STAT-ADJ-002") for f in report.findings))
+
+    def test_mixed_method_column_falls_back_to_diagnosis(self) -> None:
+        report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.04,holm\nc,f1,0.03,0.03,bh\n")
+        self.assertIn("diagnosis", report.metadata["adjustment_families"][0])
+
+    def test_unadjusted_values_labelled_as_corrected_fail_in_diagnosis(self) -> None:
+        report = self._audit("a,f1,0.01,0.01,\nb,f1,0.02,0.02,\nc,f1,0.03,0.03,\n")
+        self.assertEqual([f.rule_id for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], ["STAT-ADJ-003"])
+
+    def test_values_no_procedure_reproduces_warn(self) -> None:
+        report = self._audit("a,f1,0.01,0.2,\nb,f1,0.02,0.3,\nc,f1,0.03,0.4,\n")
+        self.assertEqual([f.rule_id for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], ["STAT-ADJ-004"])
+
+    def test_diagnosis_reports_matching_procedures_as_pass(self) -> None:
+        report = self._audit("a,f1,0.01,0.03,\nb,f1,0.02,0.06,\nc,f1,0.03,0.09,\n")
+        self.assertEqual([f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], [])
+        self.assertTrue(report.metadata["adjustment_families"][0]["diagnosis"]["bonferroni"])
+
+    def test_incomplete_family_is_unknown_and_not_partially_checked(self) -> None:
+        report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,NA,0.06,bonferroni\nc,f1,0.03,0.09,bonferroni\n")
+        self.assertEqual([f.rule_id for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], ["STAT-ADJ-005"])
+
+    def test_single_row_family_without_method_is_not_run(self) -> None:
+        report = self._audit("a,f1,0.01,0.01,\n")
+        self.assertEqual(report.metadata["adjustment_families"][0]["status"], "NOT_RUN")
+
+    def test_table_without_adjustment_columns_is_untouched(self) -> None:
+        by_row, findings, summaries = audit_table_adjustments([{"row_id": "a", "p": "0.01"}], ["row 1"], {}, alpha=0.05)
+        self.assertEqual((by_row, findings, summaries), ({}, [], []))
+        clean = statsane.audit_target(EXAMPLES_DIR / "clean_results.csv")
+        self.assertNotIn("adjustment_families", clean.metadata)
+        self.assertNotIn("MULTIPLE_TESTING_ADJUSTMENT", {f.category for f in clean.findings})
+
+    def test_existing_fixture_is_unchanged_by_the_new_check(self) -> None:
+        report = statsane.audit_target(EXAMPLES_DIR)
+        self.assertNotIn("MULTIPLE_TESTING_ADJUSTMENT", {f.category for f in report.findings})
+        self.assertNotIn("adjustment_families", report.metadata)
+
+    def test_rules_file_maps_columns_and_method(self) -> None:
+        _write_table(self.dir, "a,f1,0.01,0.03\nb,f1,0.02,0.04\nc,f1,0.03,0.09\n", header="row_id,family,p_orig,p_corr\n")
+        rules = self.dir / "rules.json"
+        rules.write_text(json.dumps({"adjustment": {"raw": "p_orig", "adjusted": "p_corr", "method": "bonferroni"}}))
+        report = statsane.audit_target(self.dir, rules_path=rules)
+        self.assertTrue(any(f.decision_flip and f.rule_id == "STAT-ADJ-002" for f in report.findings))
+
+    def test_tolerance_option(self) -> None:
+        body = "a,f1,0.01,0.0312,bonferroni\nb,f1,0.5,1,bonferroni\nc,f1,0.6,1,bonferroni\n"
+        self.assertTrue(any(f.rule_id == "STAT-ADJ-001" for f in self._audit(body).findings))
+        loose = self._audit(body, adjustment_tol="0.002")
+        self.assertEqual([f for f in loose.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], [])
+
+    # B95-QC-1516: a requested check must never pass silently
+
+    def test_p_value_column_is_the_raw_column_when_unambiguous(self) -> None:
+        path = _write_table(self.dir, "a,0.01,0.01\nb,0.04,0.04\n", header="row_id,p_value,p_adj\n")
+        for fmt in ("json", "terminal"):
+            proc = _run_cli("audit", str(path), "--adjustment-method", "bonferroni", "--format", fmt)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        data = json.loads(_run_cli("audit", str(path), "--adjustment-method", "bonferroni", "-f", "json").stdout)
+        self.assertEqual(data["status"], "FAIL")
+        self.assertIn("STAT-ADJ-001", {f["rule_id"] for f in data["findings"]})
+
+    def test_same_table_with_raw_p_header_gives_the_same_findings(self) -> None:
+        a = _write_table(self.dir, "a,0.01,0.01\nb,0.04,0.04\n", header="row_id,raw_p,p_adj\n", name="a.csv")
+        b = _write_table(self.dir, "a,0.01,0.01\nb,0.04,0.04\n", header="row_id,p_value,p_adj\n", name="b.csv")
+        key = lambda path: sorted(  # noqa: E731
+            (f.rule_id, f.status) for f in statsane.audit_target(path, adjustment_method="bonferroni").findings
+        )
+        self.assertEqual(key(a), key(b))
+        self.assertTrue(key(a))
+
+    def test_reported_p_and_p_aliases_work_alone(self) -> None:
+        for col in ("reported_p", "p"):
+            path = _write_table(self.dir, "a,0.01,0.01\nb,0.04,0.04\n", header=f"row_id,{col},p_adj\n", name=f"{col}.csv")
+            report = statsane.audit_target(path, adjustment_method="bonferroni")
+            self.assertIn("STAT-ADJ-001", {f.rule_id for f in report.findings}, col)
+
+    def test_ambiguous_raw_aliases_fail_when_a_method_is_requested(self) -> None:
+        path = _write_table(self.dir, "a,0.01,0.01,0.01\nb,0.04,0.04,0.04\n", header="row_id,p_value,p,p_adj\n")
+        report = statsane.audit_target(path, adjustment_method="holm")
+        self.assertEqual([(f.rule_id, f.status) for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"],
+                         [("STAT-ADJ-007", STATUS_FAIL)])
+        self.assertEqual(_run_cli("audit", str(path), "--adjustment-method", "holm").returncode, 1)
+        quiet = statsane.audit_target(path)
+        self.assertNotIn("MULTIPLE_TESTING_ADJUSTMENT", {f.category for f in quiet.findings})
+
+    def test_rules_can_resolve_an_ambiguous_raw_column(self) -> None:
+        _write_table(self.dir, "a,0.01,0.01,0.5\nb,0.04,0.04,0.5\n", header="row_id,p_value,p,p_adj\n")
+        rules = self.dir / "rules.json"
+        rules.write_text(json.dumps({"adjustment": {"raw": "p_value", "method": "bonferroni"}}))
+        report = statsane.audit_target(self.dir, rules_path=rules)
+        self.assertIn("STAT-ADJ-001", {f.rule_id for f in report.findings})
+
+    def test_requested_method_without_adjusted_column_fails_not_passes(self) -> None:
+        path = _write_table(self.dir, "a,0.01\nb,0.04\n", header="row_id,p_value\n")
+        report = statsane.audit_target(path, adjustment_method="bonferroni")
+        self.assertEqual([(f.rule_id, f.status) for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"],
+                         [("STAT-ADJ-007", STATUS_FAIL)])
+        self.assertEqual(report.status, STATUS_FAIL)
+        self.assertEqual(_run_cli("audit", str(path), "--adjustment-method", "bonferroni", "-f", "json").returncode, 1)
+        self.assertEqual(_run_cli("audit", str(path), "-f", "json").returncode, 0)
+
+    def test_requested_method_with_unreadable_cells_fails(self) -> None:
+        path = _write_table(self.dir, "a,<0.001,0.003\nb,0.04,0.12\n", header="row_id,raw_p,p_adj\n")
+        report = statsane.audit_target(path, adjustment_method="bonferroni")
+        self.assertEqual([(f.rule_id, f.status) for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"],
+                         [("STAT-ADJ-005", STATUS_FAIL)])
+        self.assertEqual(report.status, STATUS_FAIL)
+
+    def test_requested_method_on_an_empty_table_fails(self) -> None:
+        path = _write_table(self.dir, "", header="row_id,raw_p,p_adj\n")
+        report = statsane.audit_target(path, adjustment_method="bonferroni")
+        self.assertIn("STAT-ADJ-007", {f.rule_id for f in report.findings})
+
+    def test_p_value_alias_without_a_method_is_diagnosed_not_ignored(self) -> None:
+        path = _write_table(self.dir, "a,0.01,0.01\nb,0.04,0.04\n", header="row_id,p_value,p_adj\n")
+        report = statsane.audit_target(path)
+        self.assertEqual([f.rule_id for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], ["STAT-ADJ-003"])
+
+    def test_audit_family_rejects_nothing_silently_on_empty(self) -> None:
+        checks, findings, summary = audit_family([], [], [], method="holm", alpha=0.05)
+        self.assertEqual((checks, findings), ([], []))
+        _, findings, _ = audit_family([], [], [], method="holm", alpha=0.05, explicit=True)
+        self.assertEqual([f.rule_id for f in findings], ["STAT-ADJ-007"])
+
+    # CLI and report formats
+
+    def test_audit_cli_reports_adjustment_findings_in_every_format(self) -> None:
+        path = _write_table(self.dir, "a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.04,bonferroni\nc,f1,0.03,0.09,bonferroni\n")
+        text = _run_cli("audit", str(path))
+        self.assertEqual(text.returncode, 1, text.stdout + text.stderr)
+        self.assertIn("STAT-ADJ-002", text.stdout)
+        data = json.loads(_run_cli("audit", str(path), "-f", "json").stdout)
+        self.assertIn("MULTIPLE_TESTING_ADJUSTMENT", {f["category"] for f in data["findings"]})
+        self.assertEqual(data["metadata"]["adjustment_families"][0]["family"], "f1")
+        md = _run_cli("audit", str(path), "-f", "markdown").stdout
+        self.assertIn("STAT-ADJ-002", md)
+        html = _run_cli("audit", str(path), "-f", "html").stdout
+        self.assertIn("STAT-ADJ-002", html)
+
+    def test_audit_cli_method_flag_and_candidate_output_untouched(self) -> None:
+        path = _write_table(self.dir, "a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.06,bonferroni\nc,f1,0.03,0.09,bonferroni\n")
+        before = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(_run_cli("audit", str(path)).returncode, 0)
+        proc = _run_cli("audit", str(path), "--adjustment-method", "bh", "--alpha", "0.05")
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
+
+    def test_audit_cli_defaults_unchanged_without_adjustment_columns(self) -> None:
+        proc = _run_cli("audit", str(EXAMPLES_DIR / "clean_results.csv"), "-f", "json")
+        self.assertIn(proc.returncode, (0, 1), proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertNotIn("adjustment_families", data["metadata"])
+        self.assertNotIn("MULTIPLE_TESTING_ADJUSTMENT", {f["category"] for f in data["findings"]})
+
+    def test_adjust_subcommand(self) -> None:
+        ok = _run_cli("adjust", "--adjustment-method", "holm", "--raw-p", "0.01", "0.04", "0.03",
+                      "--reported-adj", "0.03", "0.06", "0.06")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        bad = _run_cli("adjust", "--adjustment-method", "bonferroni", "--raw-p", "0.01", "0.02", "0.03",
+                       "--reported-adj", "0.03", "0.04", "0.09", "-f", "json")
+        self.assertEqual(bad.returncode, 1)
+        findings = json.loads(bad.stdout)["findings"]
+        self.assertEqual([(f["rule_id"], f["decision_flip"]) for f in findings], [("STAT-ADJ-002", True), ("STAT-ADJ-006", False)])
+
+    def test_adjust_subcommand_diagnoses_without_a_method(self) -> None:
+        proc = _run_cli("adjust", "--raw-p", "0.01", "0.02", "--reported-adj", "0.01", "0.02", "-f", "json")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(json.loads(proc.stdout)["findings"][0]["rule_id"], "STAT-ADJ-003")
+
+    def test_adjust_subcommand_input_errors(self) -> None:
+        mismatch = _run_cli("adjust", "--raw-p", "0.01", "0.02", "--reported-adj", "0.01")
+        self.assertEqual(mismatch.returncode, 2, mismatch.stdout + mismatch.stderr)
+        out_of_range = _run_cli("adjust", "--adjustment-method", "holm", "--raw-p", "1.5", "--reported-adj", "1")
+        self.assertEqual(out_of_range.returncode, 1, out_of_range.stdout + out_of_range.stderr)
+        self.assertEqual(_run_cli("adjust", "--raw-p", "0.01").returncode, 2)
 
 
 if __name__ == "__main__":
