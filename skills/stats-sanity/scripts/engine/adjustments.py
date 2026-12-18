@@ -175,10 +175,66 @@ def audit_family(
             title = "No standard adjustment reproduces the values"
             message = "Neither Bonferroni, Holm nor Benjamini-Hochberg reproduces the reported adjusted values."
         summary["status"] = status
-        for row_checks in checks:
+        flipped: dict[int, tuple[list[str], Any, Any]] = {}
+        if status == STATUS_PASS:
+            # The method is inferred, so the family is still checked for decision flips: the same STAT-ADJ-006
+            # warning an explicit method gives. The reported values were reproduced, so the report is right;
+            # the correction itself moves the row across alpha.
+            for name in matching:
+                for i, row in enumerate(adjustment_check(raw_text, adj_text, name, alpha=str(alpha), tol=tol)):
+                    if row["decision_flip"]:
+                        names, _, _ = flipped.setdefault(i, ([], row["raw_p"], row["recomputed_adj"]))
+                        names.append(METHOD_LABELS[name])
+        for i, row_checks in enumerate(checks):
+            if i in flipped:
+                continue
             row_checks.append(
                 {"rule_id": rule, "category": CATEGORY, "status": status, "title": title, "message": message}
             )
+        for i, (names, raw_p, adj_p) in flipped.items():
+            flip_title = f"Decision at alpha changes after {' / '.join(names)} adjustment (method inferred)"
+            flip_message = (
+                f"Raw p {raw_p} and adjusted p {adj_p:.6g} fall on different sides of alpha={alpha}. The values were "
+                f"reproduced by {', '.join(names)} (the method was inferred, not stated). The reported value is "
+                "correct; check that the text states the adjusted decision."
+            )
+            flip_fix = "State the adjusted decision explicitly."
+            if len(names) < len(matching):
+                others = [METHOD_LABELS[m] for m in matching if METHOD_LABELS[m] not in names]
+                flip_title = "Possible decision change at alpha (method ambiguous)"
+                flip_message = (
+                    f"Several methods match within tolerance. At alpha={alpha}, "
+                    f"{', '.join(names)} changes the decision for raw p {raw_p}. "
+                    f"The decision stays the same under {', '.join(others)}."
+                )
+                flip_fix = "Confirm the adjustment method and report the unrounded adjusted value."
+            checks[i].append(
+                {
+                    "rule_id": "STAT-ADJ-006",
+                    "category": CATEGORY,
+                    "status": STATUS_WARNING,
+                    "title": flip_title,
+                    "message": flip_message,
+                }
+            )
+            findings.append(
+                AuditFinding(
+                    rule_id="STAT-ADJ-006",
+                    category=CATEGORY,
+                    status=STATUS_WARNING,
+                    severity="medium",
+                    location=labels[i],
+                    title=flip_title,
+                    message=flip_message,
+                    reported=adj_text[i],
+                    expected=f"{adj_p:.6g}",
+                    difference=f"{abs(Decimal(adj_text[i]) - adj_p):.6g}",
+                    fix=flip_fix,
+                    decision_flip=False,
+                )
+            )
+        if flipped:
+            summary["status"] = STATUS_WARNING
         if status != STATUS_PASS:
             findings.append(
                 AuditFinding(

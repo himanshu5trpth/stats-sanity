@@ -581,10 +581,70 @@ class TestAdjustmentAuditFlow(unittest.TestCase):
         report = self._audit("a,f1,0.01,0.2,\nb,f1,0.02,0.3,\nc,f1,0.03,0.4,\n")
         self.assertEqual([f.rule_id for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], ["STAT-ADJ-004"])
 
-    def test_diagnosis_reports_matching_procedures_as_pass(self) -> None:
+    def test_diagnosis_reports_matching_procedures_and_flags_the_alpha_flips(self) -> None:
+        # Reproduced by Bonferroni only. Rows b (0.02 -> 0.06) and c (0.03 -> 0.09) cross alpha=0.05, so the
+        # inferred match is a WARNING, not a silent PASS (review 6403743132 on PR #6).
         report = self._audit("a,f1,0.01,0.03,\nb,f1,0.02,0.06,\nc,f1,0.03,0.09,\n")
+        found = [f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"]
+        self.assertEqual([(f.rule_id, f.status, f.location, f.decision_flip) for f in found],
+                         [("STAT-ADJ-006", STATUS_WARNING, "row 2 (b)", False),
+                          ("STAT-ADJ-006", STATUS_WARNING, "row 3 (c)", False)])
+        self.assertTrue(all("inferred" in f.message and "Bonferroni" in f.message for f in found))
+        family = report.metadata["adjustment_families"][0]
+        self.assertTrue(family["diagnosis"]["bonferroni"])
+        self.assertEqual(family["status"], STATUS_WARNING)
+        self.assertEqual(report.status, STATUS_WARNING)
+        by_row = {r.row_index: [c["rule_id"] for c in r.checks if c["category"] == "MULTIPLE_TESTING_ADJUSTMENT"]
+                  for r in report.row_audits}
+        self.assertEqual(sorted(by_row.values()), [["STAT-ADJ-000"], ["STAT-ADJ-006"], ["STAT-ADJ-006"]])
+
+    def test_inferred_holm_family_that_crosses_alpha_warns_like_the_explicit_method(self) -> None:
+        # Holm gives 0.06 for all three rows; every raw p is below 0.05, so every decision flips.
+        body = "a,f1,0.02,0.06,\nb,f1,0.03,0.06,\nc,f1,0.04,0.06,\n"
+        inferred = self._audit(body)
+        explicit = self._audit(body, adjustment_method="holm")
+        key = lambda r: sorted((f.rule_id, f.status, f.location) for f in r.findings  # noqa: E731
+                               if f.category == "MULTIPLE_TESTING_ADJUSTMENT")
+        self.assertEqual(len(key(inferred)), 3)
+        self.assertEqual(key(inferred), key(explicit))
+        self.assertTrue(inferred.metadata["adjustment_families"][0]["diagnosis"]["holm"])
+        self.assertEqual(inferred.status, STATUS_WARNING)
+
+    def test_inferred_family_without_a_flip_still_passes(self) -> None:
+        report = self._audit("a,f1,0.001,0.003,\nb,f1,0.5,1,\nc,f1,0.7,1,\n")
         self.assertEqual([f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], [])
-        self.assertTrue(report.metadata["adjustment_families"][0]["diagnosis"]["bonferroni"])
+        self.assertEqual(report.metadata["adjustment_families"][0]["status"], STATUS_PASS)
+
+    def test_inferred_methods_disagree_near_alpha(self) -> None:
+        # Holm gives .05 and BH gives .0499 for both rows. Both match within tolerance.
+        report = self._audit("a,f1,0.025,0.05,\nb,f1,0.0499,0.05,\n")
+        flips = [f for f in report.findings if f.rule_id == "STAT-ADJ-006"]
+        self.assertEqual(len(flips), 2)
+        for finding in flips:
+            self.assertIn("Possible", finding.title)
+            self.assertIn("Holm", finding.message)
+            self.assertIn("Benjamini-Hochberg", finding.message)
+            self.assertIn("Confirm", finding.fix)
+
+    def test_inferred_flip_follows_the_alpha_option(self) -> None:
+        raw, adj = ["0.02", "0.03", "0.04"], ["0.06", "0.06", "0.06"]
+        _, found, summary = audit_family(["a", "b", "c"], raw, adj, method=None, alpha=0.05)
+        self.assertEqual([f.rule_id for f in found], ["STAT-ADJ-006"] * 3)
+        self.assertEqual(summary["status"], STATUS_WARNING)
+        _, none, summary = audit_family(["a", "b", "c"], raw, adj, method=None, alpha=0.10)
+        self.assertEqual(none, [])
+        self.assertEqual(summary["status"], STATUS_PASS)
+
+    def test_inferred_flip_is_strict_at_alpha(self) -> None:
+        # Raw p equal to alpha is not significant (strict p < alpha), so 0.05 -> 0.15 is not a flip.
+        _, found, _ = audit_family(["a", "b", "c"], ["0.05", "0.5", "0.7"], ["0.15", "1", "1"], method=None, alpha=0.05)
+        self.assertEqual(found, [])
+
+    def test_adjust_subcommand_without_a_method_reports_the_inferred_flip(self) -> None:
+        proc = _run_cli("adjust", "--raw-p", "0.02", "0.03", "0.04", "--reported-adj", "0.06", "0.06", "0.06", "-f", "json")
+        data = json.loads(proc.stdout)
+        self.assertEqual([f["rule_id"] for f in data["findings"]], ["STAT-ADJ-006"] * 3, proc.stdout + proc.stderr)
+        self.assertEqual(data["status"], "WARNING")
 
     def test_incomplete_family_is_unknown_and_not_partially_checked(self) -> None:
         report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,NA,0.06,bonferroni\nc,f1,0.03,0.09,bonferroni\n")
