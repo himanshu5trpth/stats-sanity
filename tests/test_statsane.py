@@ -569,9 +569,14 @@ class TestAdjustmentAuditFlow(unittest.TestCase):
         report = self._audit(body, adjustment_method="holm")
         self.assertTrue(any(f.rule_id in ("STAT-ADJ-001", "STAT-ADJ-002") for f in report.findings))
 
-    def test_mixed_method_column_falls_back_to_diagnosis(self) -> None:
+    def test_mixed_method_column_warns_instead_of_falling_back_to_diagnosis(self) -> None:
+        # Changed with the PR #6 review of 2026-12-18: a mixed column used to fall back to diagnosis and could PASS.
+        # Every row here matches its own label, so the only finding is the conflict itself.
         report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.04,holm\nc,f1,0.03,0.03,bh\n")
-        self.assertIn("diagnosis", report.metadata["adjustment_families"][0])
+        family = report.metadata["adjustment_families"][0]
+        self.assertEqual(family["declared_methods"], ["bh", "bonferroni", "holm"])
+        self.assertEqual(family["status"], STATUS_WARNING)
+        self.assertEqual([f.rule_id for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"], ["STAT-ADJ-007"])
 
     def test_unadjusted_values_labelled_as_corrected_fail_in_diagnosis(self) -> None:
         report = self._audit("a,f1,0.01,0.01,\nb,f1,0.02,0.02,\nc,f1,0.03,0.03,\n")
@@ -645,6 +650,51 @@ class TestAdjustmentAuditFlow(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertEqual([f["rule_id"] for f in data["findings"]], ["STAT-ADJ-006"] * 3, proc.stdout + proc.stderr)
         self.assertEqual(data["status"], "WARNING")
+
+    def test_conflicting_method_labels_are_flagged_and_each_row_is_checked_by_its_own_label(self) -> None:
+        # Review on PR #6: labels bh, bonferroni, bh with raw .01 .02 .03 and adjusted .03 .03 .03 used to PASS.
+        # BH gives .03 for all three rows, Bonferroni gives .06 for row b, which crosses alpha=0.05.
+        report = self._audit("a,f1,0.01,0.03,bh\nb,f1,0.02,0.03,bonferroni\nc,f1,0.03,0.03,bh\n")
+        found = [f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"]
+        self.assertEqual([(f.rule_id, f.status, f.location) for f in found],
+                         [("STAT-ADJ-002", STATUS_FAIL, "row 2 (b)"), ("STAT-ADJ-007", STATUS_WARNING, "f1")])
+        self.assertIn("0.06", found[0].expected.replace("0.060000", "0.06"))
+        self.assertTrue(found[0].decision_flip)
+        self.assertIn("Benjamini-Hochberg", found[1].message)
+        self.assertIn("Bonferroni", found[1].message)
+        family = report.metadata["adjustment_families"][0]
+        self.assertEqual(family["status"], STATUS_FAIL)
+        self.assertEqual(family["declared_methods"], ["bh", "bonferroni"])
+        self.assertEqual(report.status, STATUS_FAIL)
+        for row in report.row_audits:
+            self.assertIn("STAT-ADJ-007", [c["rule_id"] for c in row.checks])
+
+    def test_conflicting_labels_warn_even_when_every_row_matches_its_own_label(self) -> None:
+        # Raw .01 .02 .03: Bonferroni .03 .06 .09 and BH .03 .03 .03. Row a is labelled Bonferroni, rows b and c BH.
+        # Each row matches its own label, but one family cannot use two procedures, so the result is a WARNING.
+        report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.03,bh\nc,f1,0.03,0.03,bh\n")
+        found = [f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"]
+        self.assertEqual([(f.rule_id, f.status) for f in found], [("STAT-ADJ-007", STATUS_WARNING)])
+        self.assertEqual(report.metadata["adjustment_families"][0]["status"], STATUS_WARNING)
+
+    def test_single_declared_label_is_unchanged_by_the_conflict_check(self) -> None:
+        # Blank cells next to one label do not conflict; the family is checked by that label as before.
+        report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.04,\nc,f1,0.03,0.09,bonferroni\n")
+        found = [f for f in report.findings if f.category == "MULTIPLE_TESTING_ADJUSTMENT"]
+        self.assertNotIn("STAT-ADJ-007", [f.rule_id for f in found])
+
+    def test_conflicting_labels_are_judged_per_family(self) -> None:
+        # f1 declares one method and f2 two, so only f2 gets the conflict warning.
+        body = ("a,f1,0.01,0.03,bonferroni\nb,f1,0.02,0.06,bonferroni\nc,f1,0.03,0.09,bonferroni\n"
+                "d,f2,0.01,0.03,bh\ne,f2,0.02,0.03,holm\nf,f2,0.03,0.03,bh\n")
+        report = self._audit(body)
+        conflicts = [f for f in report.findings if f.rule_id == "STAT-ADJ-007"]
+        self.assertEqual([f.location for f in conflicts], ["f2"])
+
+    def test_explicit_method_overrides_conflicting_labels(self) -> None:
+        # A method named on the command line or in the rules is the stated procedure; labels are not consulted.
+        report = self._audit("a,f1,0.01,0.03,bh\nb,f1,0.02,0.04,bonferroni\nc,f1,0.03,0.09,bh\n", adjustment_method="bonferroni")
+        self.assertNotIn("STAT-ADJ-007", [f.rule_id for f in report.findings])
 
     def test_incomplete_family_is_unknown_and_not_partially_checked(self) -> None:
         report = self._audit("a,f1,0.01,0.03,bonferroni\nb,f1,NA,0.06,bonferroni\nc,f1,0.03,0.09,bonferroni\n")

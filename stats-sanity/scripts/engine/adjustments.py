@@ -96,6 +96,68 @@ def _not_checked(location: str, reason: str, method: str | None) -> AuditFinding
     )
 
 
+def _audit_conflicting_labels(
+    labels: list[str],
+    raw_cells: list[str],
+    adjusted_cells: list[str],
+    row_methods: list[str | None],
+    declared: list[str],
+    checks: list[list[dict[str, Any]]],
+    findings: list[AuditFinding],
+    summary: dict[str, Any],
+    *,
+    alpha: float,
+    tol: str | float,
+    family_name: str,
+) -> tuple[list[list[dict[str, Any]]], list[AuditFinding], dict[str, Any]]:
+    """A family whose rows declare different methods: check each row against its own label, then flag the conflict.
+
+    An adjusted value depends on every row of the family, so each method is run over the whole family and only the
+    rows that declare it are kept. Rows with a blank label are left to the conflict warning.
+    """
+    worst = STATUS_WARNING
+    for name in declared:
+        own = [i for i, m in enumerate(row_methods) if m == name]
+        sub_checks, sub_findings, sub_summary = audit_family(
+            labels, raw_cells, adjusted_cells, method=name, alpha=alpha, tol=tol, family_name=family_name, explicit=True
+        )
+        own_labels = {labels[i] for i in own}
+        for i in own:
+            checks[i].extend(sub_checks[i])
+        findings.extend(f for f in sub_findings if f.location in own_labels)
+        if STATUS_FAIL in {f.status for f in sub_findings if f.location in own_labels}:
+            worst = STATUS_FAIL
+    groups = "; ".join(
+        f"{METHOD_LABELS[name]}: {', '.join(labels[i] for i, m in enumerate(row_methods) if m == name)}"
+        for name in declared
+    )
+    title = "Conflicting adjustment methods in one family"
+    message = (
+        f"The rows of this family declare different methods ({groups}). One family is adjusted by one procedure, so "
+        "at most one label can be right. Each row was checked against its own label, and this conflict is reported "
+        "whatever those checks show."
+    )
+    for row_checks in checks:
+        row_checks.append(
+            {"rule_id": "STAT-ADJ-007", "category": CATEGORY, "status": STATUS_WARNING, "title": title, "message": message}
+        )
+    findings.append(
+        AuditFinding(
+            rule_id="STAT-ADJ-007",
+            category=CATEGORY,
+            status=STATUS_WARNING,
+            severity="medium",
+            location=family_name,
+            title=title,
+            message=message,
+            fix="Use one adjustment method per family and label every row with it.",
+        )
+    )
+    summary["status"] = worst
+    summary["declared_methods"] = declared
+    return checks, findings, summary
+
+
 def audit_family(
     labels: list[str],
     raw_cells: list[str],
@@ -106,6 +168,7 @@ def audit_family(
     tol: str | float = DEFAULT_TOL,
     family_name: str = "family",
     explicit: bool = False,
+    row_methods: list[str | None] | None = None,
 ) -> tuple[list[list[dict[str, Any]]], list[AuditFinding], dict[str, Any]]:
     """Check one family. Returns per-row check lists (parallel to ``labels``), findings and a family summary.
 
@@ -113,6 +176,10 @@ def audit_family(
     FAIL, a reported value on the other side of ``alpha`` from the recomputed one is a FAIL decision flip, and a
     correct value whose correction changes the raw decision is a WARNING that highlights it. Without one, :func:`diagnose_adjustment` says which procedures reproduce the reported
     values: raw values reported as adjusted are a FAIL, and values that no standard procedure reproduces a WARNING.
+
+    ``row_methods`` holds the method each row declares (``None`` for a blank cell). When a family with no stated
+    ``method`` declares more than one, the labels conflict: each row is checked against its own label and the
+    family gets a STAT-ADJ-007 warning, so a mixed-label family is never reported as a plain PASS.
     """
     checks: list[list[dict[str, Any]]] = [[] for _ in labels]
     findings: list[AuditFinding] = []
@@ -155,6 +222,12 @@ def audit_family(
 
     raw_text = [str(v) for v in raw]
     adj_text = [str(v) for v in adj]
+    declared = sorted({m for m in (row_methods or []) if m})
+    if method is None and len(declared) > 1:
+        return _audit_conflicting_labels(
+            labels, raw_cells, adjusted_cells, row_methods or [], declared, checks, findings, summary,
+            alpha=alpha, tol=tol, family_name=family_name,
+        )
     if method is None:
         if len(raw_text) < 2:
             summary["status"] = "NOT_RUN"
@@ -381,8 +454,10 @@ def audit_table_adjustments(
     summaries: list[dict[str, Any]] = []
     for name, members in groups.items():
         family_method = configured
+        row_methods: list[str | None] | None = None
         if family_method is None and method_col:
-            declared = {normalise_method(rows[i].get(method_col)) for i in members} - {None}
+            row_methods = [normalise_method(rows[i].get(method_col)) for i in members]
+            declared = set(row_methods) - {None}
             if len(declared) == 1:
                 family_method = declared.pop()
         checks, fam_findings, summary = audit_family(
@@ -394,6 +469,7 @@ def audit_table_adjustments(
             tol=eff_tol,
             family_name=name,
             explicit=explicit,
+            row_methods=row_methods,
         )
         for i, row_checks in zip(members, checks):
             by_row[i] = row_checks
