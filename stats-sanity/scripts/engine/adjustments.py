@@ -175,7 +175,8 @@ def audit_family(
     With a ``method`` every row is compared with that procedure: a value that differs by more than ``tol`` is a
     FAIL, a reported value on the other side of ``alpha`` from the recomputed one is a FAIL decision flip, and a
     correct value whose correction changes the raw decision is a WARNING that highlights it. Without one, :func:`diagnose_adjustment` says which procedures reproduce the reported
-    values: raw values reported as adjusted are a FAIL, and values that no standard procedure reproduces a WARNING.
+    values. If all matching methods contradict the reported decision, the row fails.
+    Raw values reported as adjusted are a FAIL, and values that no standard procedure reproduces a WARNING.
 
     ``row_methods`` holds the method each row declares (``None`` for a blank cell). When a family with no stated
     ``method`` declares more than one, the labels conflict: each row is checked against its own label and the
@@ -250,16 +251,40 @@ def audit_family(
         summary["status"] = status
         flipped: dict[int, tuple[list[str], Any, Any]] = {}
         if status == STATUS_PASS:
-            # The method is inferred, so the family is still checked for decision flips: the same STAT-ADJ-006
-            # warning an explicit method gives. The reported values were reproduced, so the report is right;
-            # the correction itself moves the row across alpha.
+            # Tolerance can match several methods. Fail only if every matching
+            # method disagrees with the reported decision on this row.
+            cutoff = Decimal(str(alpha))
+            conflicts: dict[int, list[Decimal]] = {}
             for name in matching:
                 for i, row in enumerate(adjustment_check(raw_text, adj_text, name, alpha=str(alpha), tol=tol)):
+                    if (row["reported_adj"] < cutoff) != (row["recomputed_adj"] < cutoff):
+                        conflicts.setdefault(i, []).append(row["recomputed_adj"])
                     if row["decision_flip"]:
                         names, _, _ = flipped.setdefault(i, ([], row["raw_p"], row["recomputed_adj"]))
                         names.append(METHOD_LABELS[name])
+            for i, values in conflicts.items():
+                if len(values) != len(matching):
+                    continue
+                flipped.pop(i, None)
+                title_error = "Reported adjusted p-value gives the wrong decision"
+                expected = ", ".join(f"{METHOD_LABELS[m]}: {v}" for m, v in zip(matching, values))
+                detail = (
+                    f"Reported adjusted p {adj_text[i]} crosses alpha={alpha} compared with "
+                    f"every method matching within tolerance ({expected})."
+                )
+                checks[i].append({
+                    "rule_id": "STAT-ADJ-002", "category": CATEGORY, "status": STATUS_FAIL,
+                    "title": title_error, "message": detail,
+                })
+                findings.append(AuditFinding(
+                    rule_id="STAT-ADJ-002", category=CATEGORY, status=STATUS_FAIL, severity="critical",
+                    location=labels[i], title=title_error, message=detail, reported=adj_text[i],
+                    expected=expected, fix="Confirm the method and report the unrounded adjusted value.",
+                    decision_flip=True,
+                ))
+                summary["status"] = STATUS_FAIL
         for i, row_checks in enumerate(checks):
-            if i in flipped:
+            if i in flipped or row_checks:
                 continue
             row_checks.append(
                 {"rule_id": rule, "category": CATEGORY, "status": status, "title": title, "message": message}
@@ -306,7 +331,7 @@ def audit_family(
                     decision_flip=False,
                 )
             )
-        if flipped:
+        if flipped and summary["status"] != STATUS_FAIL:
             summary["status"] = STATUS_WARNING
         if status != STATUS_PASS:
             findings.append(
@@ -334,7 +359,7 @@ def audit_family(
             f" The values match {', '.join(METHOD_LABELS[m] for m in matching_other)} instead." if matching_other else ""
         )
         status, decision_flip = STATUS_FAIL, False
-        if mismatch and (row["reported_adj"] < alpha_d) != (row["recomputed_adj"] < alpha_d):
+        if (row["reported_adj"] < alpha_d) != (row["recomputed_adj"] < alpha_d):
             title = f"Reported {METHOD_LABELS[method]} adjusted p-value gives the wrong decision"
             message = (
                 f"Reported adjusted p {row['reported_adj']} and recomputed {row['recomputed_adj']:.6g} fall on "
@@ -387,7 +412,7 @@ def audit_family(
                 difference=f"{abs(row['reported_adj'] - row['recomputed_adj']):.6g}",
                 fix=(
                     f"Report the {METHOD_LABELS[method]} adjusted p-value {row['recomputed_adj']:.6g}."
-                    if mismatch
+                    if mismatch or decision_flip
                     else "State the adjusted decision explicitly."
                 ),
                 decision_flip=decision_flip,

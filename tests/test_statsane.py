@@ -791,6 +791,36 @@ class TestAdjustmentAuditFlow(unittest.TestCase):
         path = _write_table(self.dir, "", header="row_id,raw_p,p_adj\n")
         report = statsane.audit_target(path, adjustment_method="bonferroni")
         self.assertIn("STAT-ADJ-007", {f.rule_id for f in report.findings})
+        self.assertEqual(report.status, STATUS_FAIL)
+        self.assertEqual(report.summary_counts["fail"], 1)
+        cli = _run_cli("audit", str(path), "--adjustment-method", "bonferroni", "-f", "json")
+        self.assertEqual(cli.returncode, 1)
+        self.assertEqual(json.loads(cli.stdout)["status"], STATUS_FAIL)
+
+    def test_tolerance_cannot_hide_a_wrong_adjusted_decision(self) -> None:
+        for raw, reported in [("0.025", "0.0499"), ("0.02495", "0.05")]:
+            for method in ("bonferroni", None):
+                with self.subTest(raw=raw, method=method):
+                    path = _write_table(self.dir, f"a,{raw},{reported}\nb,0.3,0.6\n", header="row_id,raw_p,p_adj\n")
+                    report = statsane.audit_target(path, adjustment_method=method)
+                    self.assertEqual(report.status, STATUS_FAIL)
+                    errors = [f for f in report.findings if f.rule_id == "STAT-ADJ-002"]
+                    self.assertEqual(len(errors), 1)
+                    self.assertTrue(errors[0].decision_flip)
+                    flags = ["--adjustment-method", method] if method else []
+                    cli = _run_cli("audit", str(path), *flags, "-f", "json")
+                    self.assertEqual(cli.returncode, 1)
+                    self.assertEqual(json.loads(cli.stdout)["status"], STATUS_FAIL)
+
+    def test_inferred_wrong_decision_outweighs_an_ordinary_flip(self) -> None:
+        report = self._audit("a,f1,0.025,0.0499,\nb,f1,0.04,0.08,\n")
+        self.assertEqual(report.metadata["adjustment_families"][0]["status"], STATUS_FAIL)
+        self.assertEqual(report.status, STATUS_FAIL)
+        self.assertEqual(sorted(f.rule_id for f in report.findings), ["STAT-ADJ-002", "STAT-ADJ-006"])
+
+    def test_tolerance_still_applies_on_same_side_of_alpha(self) -> None:
+        path = _write_table(self.dir, "a,0.02,0.0401\nb,0.3,0.6\n", header="row_id,raw_p,p_adj\n")
+        self.assertEqual(statsane.audit_target(path, adjustment_method="bonferroni").status, STATUS_PASS)
 
     def test_p_value_alias_without_a_method_is_diagnosed_not_ignored(self) -> None:
         path = _write_table(self.dir, "a,0.01,0.01\nb,0.04,0.04\n", header="row_id,p_value,p_adj\n")

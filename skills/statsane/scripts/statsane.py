@@ -317,6 +317,10 @@ def audit_target(
             tol=adjustment_tol,
         )
         findings.extend(adjustment_findings)
+        # A table-level failure has no row to include it in the verdict.
+        if not table.rows:
+            for finding in adjustment_findings:
+                bump(finding.status)
         for idx, row in enumerate(table.rows, start=1):
             label = _row_label(row, idx)
             r_findings, r_grims, r_cands, r_checks = audit_row_arithmetic(
