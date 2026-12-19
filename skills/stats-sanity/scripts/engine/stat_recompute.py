@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .models import (
@@ -466,3 +467,165 @@ def recompute_and_compare(
         scipy_max_diff=scipy_diff,
         note=" ".join(note_parts),
     )
+
+
+def _probability(value: float | str) -> Decimal:
+    try:
+        p = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ValueError("Expected a probability in [0, 1]") from exc
+    if not p.is_finite() or not 0 <= p <= 1:
+        raise ValueError("Expected a probability in [0, 1]")
+    return p
+
+
+def holm_adjust(raw_p: list[float | str]) -> list[Decimal]:
+    """Holm-Bonferroni adjusted p-values for one family, in the input order.
+
+    Inputs are converted with ``Decimal(str(p))`` so decimal literals such as
+    ``0.011`` are not distorted by binary floats. Adjusted values use the
+    running maximum over the sorted raw values and are capped at 1.
+    """
+    if not raw_p:
+        raise ValueError("A Holm family cannot be empty")
+    values = [_probability(p) for p in raw_p]
+    m = len(values)
+    order = sorted(range(m), key=lambda i: values[i])
+    adjusted: list[Decimal] = [Decimal(0)] * m
+    running = Decimal(0)
+    for rank, idx in enumerate(order):
+        running = max(running, min(Decimal(1), values[idx] * (m - rank)))
+        adjusted[idx] = running
+    return adjusted
+
+
+def bonferroni_adjust(raw_p: list[float | str]) -> list[Decimal]:
+    """Bonferroni adjusted p-values for one family, in the input order.
+
+    Each raw value is multiplied by the family size and capped at 1.
+    """
+    if not raw_p:
+        raise ValueError("A Bonferroni family cannot be empty")
+    values = [_probability(p) for p in raw_p]
+    m = Decimal(len(values))
+    return [min(Decimal(1), v * m) for v in values]
+
+
+def bh_adjust(raw_p: list[float | str]) -> list[Decimal]:
+    """Benjamini-Hochberg adjusted p-values (q-values) for one family.
+
+    Step-up procedure: ``p_(i) * m / i`` on the sorted raw values, then a
+    running minimum from the largest rank down, capped at 1. Results are in
+    the input order.
+    """
+    if not raw_p:
+        raise ValueError("A Benjamini-Hochberg family cannot be empty")
+    values = [_probability(p) for p in raw_p]
+    m = len(values)
+    order = sorted(range(m), key=lambda i: values[i])
+    adjusted: list[Decimal] = [Decimal(0)] * m
+    running = Decimal(1)
+    for rank in range(m, 0, -1):
+        idx = order[rank - 1]
+        running = min(running, values[idx] * m / rank)
+        adjusted[idx] = running
+    return adjusted
+
+
+ADJUSTERS = {
+    "bonferroni": bonferroni_adjust,
+    "holm": holm_adjust,
+    "bh": bh_adjust,
+}
+
+
+def _check_family(
+    adjusted_values: list[Decimal],
+    raw_p: list[float | str],
+    reported_adj: list[float | str],
+    alpha: float | str,
+    tol: float | str,
+) -> list[dict[str, Any]]:
+    if len(raw_p) != len(reported_adj):
+        raise ValueError("raw_p and reported_adj must have the same length")
+    cutoff = _probability(alpha)
+    if not 0 < cutoff < 1:
+        raise ValueError("alpha must be strictly between 0 and 1")
+    tolerance = _probability(tol)
+    rows: list[dict[str, Any]] = []
+    for raw, rep, adj in zip(raw_p, reported_adj, adjusted_values):
+        raw_d = Decimal(str(raw))
+        rep_d = _probability(rep)
+        rows.append(
+            {
+                "raw_p": raw_d,
+                "reported_adj": rep_d,
+                "recomputed_adj": adj,
+                "value_mismatch": abs(rep_d - adj) > tolerance,
+                "decision_flip": (raw_d < cutoff) != (adj < cutoff),
+            }
+        )
+    return rows
+
+
+def holm_check(
+    raw_p: list[float | str],
+    reported_adj: list[float | str],
+    alpha: float | str = "0.05",
+    tol: float | str = "0.0005",
+) -> list[dict[str, Any]]:
+    """Compare reported adjusted p-values with a Holm recomputation, row by row.
+
+    value_mismatch compares reported and recomputed adjusted p-values
+    using an absolute tolerance. decision_flip compares the raw decision
+    with the recomputed Holm decision, using strict p < alpha throughout.
+    """
+    if len(raw_p) != len(reported_adj):
+        raise ValueError("raw_p and reported_adj must have the same length")
+    return _check_family(holm_adjust(raw_p), raw_p, reported_adj, alpha, tol)
+
+
+def adjustment_check(
+    raw_p: list[float | str],
+    reported_adj: list[float | str],
+    method: str,
+    alpha: float | str = "0.05",
+    tol: float | str = "0.0005",
+) -> list[dict[str, Any]]:
+    """Row-by-row check against Bonferroni, Holm or Benjamini-Hochberg.
+
+    ``method`` is ``"bonferroni"``, ``"holm"`` or ``"bh"``. The two flags
+    mean the same as in :func:`holm_check`.
+    """
+    try:
+        adjust = ADJUSTERS[method.lower()]
+    except (KeyError, AttributeError):
+        raise ValueError("method must be one of: bonferroni, holm, bh") from None
+    if len(raw_p) != len(reported_adj):
+        raise ValueError("raw_p and reported_adj must have the same length")
+    return _check_family(adjust(raw_p), raw_p, reported_adj, alpha, tol)
+
+
+def diagnose_adjustment(
+    raw_p: list[float | str],
+    reported_adj: list[float | str],
+    tol: float | str = "0.0005",
+) -> dict[str, bool]:
+    """Which procedure, if any, reproduces every reported adjusted value.
+
+    Returns one flag per method plus ``unadjusted``, true when the reported
+    values equal the raw values, which catches raw p-values labelled as
+    corrected. Several methods can match when a family is small or the values
+    coincide, so this narrows the choice rather than naming a single method.
+    """
+    if len(raw_p) != len(reported_adj):
+        raise ValueError("raw_p and reported_adj must have the same length")
+    tolerance = _probability(tol)
+    reported = [_probability(v) for v in reported_adj]
+
+    def matches(values: list[Decimal]) -> bool:
+        return all(abs(r - v) <= tolerance for r, v in zip(reported, values))
+
+    result = {name: matches(adjust(raw_p)) for name, adjust in ADJUSTERS.items()}
+    result["unadjusted"] = matches([_probability(p) for p in raw_p])
+    return result
